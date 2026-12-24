@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "com.personal.suite.feature.music"
+    namespace = "com.avesdrop.suite.feature.music"
     compileSdk = 36
 
     defaultConfig {

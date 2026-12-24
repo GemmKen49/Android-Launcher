@@ -9,7 +9,7 @@
             android:icon="@drawable/ic_documents"
             android:label="@string/feature_documents_label"
             android:launchMode="singleTop"
-            android:taskAffinity="com.personal.suite.documents" />
+            android:taskAffinity="com.avesdrop.suite.documents" />
     </application>
 
 </manifest>

@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "com.personal.suite.core"
+    namespace = "com.avesdrop.suite.core"
     compileSdk = 36
 
     defaultConfig {

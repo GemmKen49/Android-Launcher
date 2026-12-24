@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "com.personal.suite.feature.gallery"
+    namespace = "com.avesdrop.suite.feature.gallery"
     compileSdk = 36
 
     defaultConfig {

@@ -7,11 +7,11 @@ plugins {
 }
 
 android {
-    namespace = "com.personal.suite"
+    namespace = "com.avesdrop.suite"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.personal.suite"
+        applicationId = "com.avesdrop.suite"
         minSdk = 29
         targetSdk = 36
         versionCode = 1

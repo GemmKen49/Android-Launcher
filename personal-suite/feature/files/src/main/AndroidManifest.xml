@@ -12,7 +12,7 @@
             android:icon="@drawable/ic_files"
             android:label="@string/feature_files_label"
             android:launchMode="singleTop"
-            android:taskAffinity="com.personal.suite.files" />
+            android:taskAffinity="com.avesdrop.suite.files" />
 
         <!-- Same task as the File Manager, so it opens on top of it. configChanges keeps unsaved text across rotation. -->
         <activity android:screenOrientation="portrait"
@@ -21,7 +21,7 @@
             android:exported="false"
             android:icon="@drawable/ic_files"
             android:label="@string/text_editor_label"
-            android:taskAffinity="com.personal.suite.files"
+            android:taskAffinity="com.avesdrop.suite.files"
             android:windowSoftInputMode="adjustResize" />
 
         <!-- Zip browser and extractor, in the same task as the File Manager. -->
@@ -31,7 +31,7 @@
             android:exported="false"
             android:icon="@drawable/ic_files"
             android:label="@string/archive_label"
-            android:taskAffinity="com.personal.suite.files" />
+            android:taskAffinity="com.avesdrop.suite.files" />
 
         <!-- Lets other apps read a file we open with ACTION_VIEW. -->
         <provider

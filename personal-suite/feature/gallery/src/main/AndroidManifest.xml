@@ -9,7 +9,7 @@
             android:icon="@drawable/ic_gallery"
             android:label="@string/feature_gallery_label"
             android:launchMode="singleTask"
-            android:taskAffinity="com.personal.suite.gallery" />
+            android:taskAffinity="com.avesdrop.suite.gallery" />
     </application>
 
 </manifest>

@@ -10,7 +10,7 @@
             android:launchMode="singleTask"
             android:icon="@drawable/ic_player"
             android:label="@string/feature_player_label"
-            android:taskAffinity="com.personal.suite.player"
+            android:taskAffinity="com.avesdrop.suite.player"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode" />
     </application>
 

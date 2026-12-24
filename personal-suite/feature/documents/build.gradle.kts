@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "com.personal.suite.feature.documents"
+    namespace = "com.avesdrop.suite.feature.documents"
     compileSdk = 36
 
     defaultConfig {

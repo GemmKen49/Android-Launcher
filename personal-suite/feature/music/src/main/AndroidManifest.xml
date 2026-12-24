@@ -15,7 +15,7 @@
             android:icon="@drawable/ic_music"
             android:label="@string/feature_music_label"
             android:launchMode="singleTop"
-            android:taskAffinity="com.personal.suite.music"
+            android:taskAffinity="com.avesdrop.suite.music"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode" />
 
         <!-- Owns the player and the media session, so music keeps playing when the window is closed.
