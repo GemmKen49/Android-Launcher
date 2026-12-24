@@ -28,7 +28,9 @@ class MusicService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true) // pause when headphones are unplugged
             .setWakeMode(C.WAKE_MODE_LOCAL) // keep the CPU awake between songs while the screen is off
             .build()
-        player.addListener(QueueKeeper(player))
+        val keeper = QueueKeeper(player)
+        player.addListener(keeper)
+        QueueManager.attach(this, player, keeper)
         session = MediaSession.Builder(this, player).build()
     }
 
@@ -41,6 +43,7 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        QueueManager.detach()
         session?.let {
             it.player.release()
             it.release()

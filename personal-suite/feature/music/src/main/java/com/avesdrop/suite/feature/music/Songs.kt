@@ -35,6 +35,9 @@ import com.avesdrop.suite.core.media.PlaylistStore
 import com.avesdrop.suite.core.media.naturalCompare
 import java.io.File
 import java.util.Locale
+import com.avesdrop.suite.core.R as CoreR
+import com.avesdrop.suite.core.design.IconAction
+import com.avesdrop.suite.core.media.PropertiesScreen
 
 /** One song from MediaStore. */
 internal data class Song(
@@ -120,12 +123,6 @@ internal fun mediaItemForFile(file: File): MediaItem =
 internal fun mediaItemsForPaths(paths: List<String>, byPath: Map<String, Song>): List<MediaItem> =
     paths.map { path -> byPath[path]?.let(::mediaItemFor) ?: mediaItemForFile(File(path)) }
 
-internal fun MediaController.playItems(items: List<MediaItem>, startIndex: Int) {
-    setMediaItems(items, startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)), 0L)
-    prepare()
-    play()
-}
-
 internal fun durationLabel(ms: Long): String {
     val total = ms / 1000
     val hours = total / 3600
@@ -148,14 +145,28 @@ internal fun SongsPage(
     currentPath: String?,
     active: Boolean,
     modifier: Modifier = Modifier,
+    onPlayAll: (name: String, items: List<MediaItem>) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var view by rememberSaveable { mutableStateOf("songs") } // "songs", "albums" or "artists"
     var group by rememberSaveable { mutableStateOf<String?>(null) }
     var addTo by remember { mutableStateOf<List<String>?>(null) }
+    var properties by remember { mutableStateOf<List<File>?>(null) }
     val context = LocalContext.current
+    // Selected song paths, kept in the order they were picked.
+    var selected by rememberSaveable { mutableStateOf(ArrayList<String>()) }
+    val selecting = selected.isNotEmpty()
+
+    fun toggle(path: String) {
+        selected = ArrayList(if (path in selected) selected - path else selected + path)
+    }
+
+    fun clearSelection() {
+        selected = ArrayList()
+    }
 
     BackHandler(enabled = active && group != null) { group = null }
+    BackHandler(enabled = active && selecting) { clearSelection() } // registered last, so it goes first
 
     // Albums are grouped by their folder, so two artists' albums with the same name stay apart.
     fun groupKey(song: Song) =
@@ -213,15 +224,17 @@ internal fun SongsPage(
                 },
                 enabled = controller != null && listed.isNotEmpty(),
             ) {
-                Icon(painterResource(R.drawable.ic_add_all), contentDescription = "Add all to queue")
+                Icon(painterResource(CoreR.drawable.ic_s_queue_add), contentDescription = "Add all to queue")
             }
         }
         if (!showingGroups) {
             if (view != "songs" && group != null) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { group = null }) { Text(if (view == "albums") "‹ Albums" else "‹ Artists") }
+                    IconAction(CoreR.drawable.ic_s_back, "Back") { group = null }
                     Text(source.firstOrNull()?.let { groupLabel(it) }.orEmpty(), style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { controller?.playItems(source.map(::mediaItemFor), 0) }, enabled = source.isNotEmpty()) { Text("Play") }
+                    IconAction(CoreR.drawable.ic_s_play, "Play all", enabled = source.isNotEmpty()) {
+                        onPlayAll(source.firstOrNull()?.let { groupLabel(it) }.orEmpty(), source.map(::mediaItemFor))
+                    }
                 }
             }
             OutlinedTextField(
@@ -229,7 +242,7 @@ internal fun SongsPage(
                 onValueChange = { query = it },
                 singleLine = true,
                 placeholder = { Text("Search songs") },
-                trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text("✕") } },
+                trailingIcon = { if (query.isNotEmpty()) IconAction(CoreR.drawable.ic_s_close, "Clear search") { query = "" } },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
@@ -254,57 +267,92 @@ internal fun SongsPage(
             else -> LazyColumn(Modifier.weight(1f)) {
                 itemsIndexed(shown, key = { _, song -> song.id }) { _, song ->
                     var menu by remember { mutableStateOf(false) }
-                    Box {
-                        SongLine(
-                            song = song,
-                            playing = song.path == currentPath,
-                            modifier = Modifier.combinedClickable(
-                                onClick = { controller?.playNow(mediaItemFor(song)) },
-                                onLongClick = { menu = true },
-                            ),
-                            onMenu = { menu = true },
-                        )
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Play next") },
-                                onClick = {
-                                    menu = false
-                                    controller?.playNext(mediaItemFor(song))
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Add to queue") },
-                                onClick = {
-                                    menu = false
-                                    controller?.addToQueue(listOf(mediaItemFor(song)))
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Add to playlist") },
-                                onClick = {
-                                    menu = false
-                                    addTo = listOf(song.path)
-                                },
-                            )
-                        }
+                    SongLine(
+                        song = song,
+                        playing = song.path == currentPath,
+                        selected = song.path in selected,
+                        modifier = Modifier.combinedClickable(
+                            onClick = { if (selecting) toggle(song.path) else controller?.playNow(mediaItemFor(song)) },
+                            onLongClick = { toggle(song.path) },
+                        ),
+                        trailing = {
+                            // The menu is anchored to its own button, so it opens under it at the right side.
+                            if (!selecting) {
+                                Box {
+                                    IconAction(CoreR.drawable.ic_s_more_vert, "More", tint = Color(0xFFB8B8C8)) { menu = true }
+                                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text("Play next") },
+                                            onClick = {
+                                                menu = false
+                                                QueueManager.playNext(mediaItemFor(song))
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Add to queue") },
+                                            onClick = {
+                                                menu = false
+                                                controller?.addToQueue(listOf(mediaItemFor(song)))
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Add to playlist") },
+                                            onClick = {
+                                                menu = false
+                                                addTo = listOf(song.path)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        if (selecting) {
+            // The selection toolbox. Everything here works in the order the songs were picked.
+            val byPath = remember(songs) { songs.orEmpty().associateBy { it.path } }
+            val picked = selected.mapNotNull { byPath[it] }
+            Surface(tonalElevation = 6.dp, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconAction(CoreR.drawable.ic_s_close, "Cancel selection") { clearSelection() }
+                    Text("${picked.size} selected", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    IconAction(CoreR.drawable.ic_s_queue_add, "Add to queue", enabled = controller != null) {
+                        val added = controller?.addToQueue(picked.map(::mediaItemFor)) ?: return@IconAction
+                        Toast.makeText(context, if (added == 1) "Added 1 song" else "Added $added songs", Toast.LENGTH_SHORT).show()
+                        clearSelection()
+                    }
+                    IconAction(CoreR.drawable.ic_s_playlist_add, "Add to playlist") { addTo = picked.map { it.path } }
+                    if (picked.size in 1..2) {
+                        IconAction(CoreR.drawable.ic_s_info, "Properties") { properties = picked.map { File(it.path) } }
                     }
                 }
             }
         }
     }
 
-    addTo?.let { paths -> AddToPlaylistDialog(store, paths) { addTo = null } }
+    addTo?.let { paths -> AddToPlaylistDialog(store, paths, onAdded = { clearSelection() }) { addTo = null } }
+    properties?.let { files -> PropertiesScreen(files) { properties = null } }
 }
 
 /**
- * One song of the library: cover (or a music note), title, artist, length and size, and a triple-dot menu.
- * The playing song's row is tinted with the color of its cover.
+ * One song of the library: cover (or a music note), title, artist, length and size, and whatever goes in [trailing].
+ * The playing song's row is tinted with the color of its cover; a selected one is marked with a tick.
  */
 @Composable
-internal fun SongLine(song: Song, playing: Boolean, modifier: Modifier = Modifier, onMenu: (() -> Unit)? = null) {
+internal fun SongLine(
+    song: Song,
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    trailing: @Composable () -> Unit = {},
+) {
     val art = rememberArtwork(song.path, song.uri, 256)
     val tint = art?.color ?: Color(0xFF3A3F8F)
-    val rowBrush = if (playing) {
+    val rowBrush = if (selected) {
+        Brush.horizontalGradient(listOf(Color(0xFF51518F), Color(0xFF51518F)))
+    } else if (playing) {
         Brush.horizontalGradient(listOf(tint.copy(alpha = 0.55f), Color(0xFF25252E)))
     } else {
         Brush.horizontalGradient(listOf(Color(0xFF25252E), Color(0xFF25252E)))
@@ -313,7 +361,14 @@ internal fun SongLine(song: Song, playing: Boolean, modifier: Modifier = Modifie
         modifier = modifier.fillMaxWidth().padding(bottom = 2.dp).background(rowBrush).padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ArtThumb(song.path, song.uri, 56.dp)
+        Box(contentAlignment = Alignment.Center) {
+            ArtThumb(song.path, song.uri, 56.dp)
+            if (selected) {
+                Box(Modifier.size(56.dp).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(CoreR.drawable.ic_s_check), contentDescription = "Selected", tint = Color.White)
+                }
+            }
+        }
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             Text(
                 text = song.title,
@@ -336,9 +391,7 @@ internal fun SongLine(song: Song, playing: Boolean, modifier: Modifier = Modifie
             Text(clockLabel(song.durationMs), color = Color(0xFFB8B8C8), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(sizeLabel(song.size), color = Color(0xFFB8B8C8), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
-        TextButton(onClick = { onMenu?.invoke() }, enabled = onMenu != null, colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFB8B8C8))) {
-            Text("⋮", fontSize = 22.sp)
-        }
+        trailing()
     }
 }
 

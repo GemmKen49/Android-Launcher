@@ -32,6 +32,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import com.avesdrop.suite.core.R
+import com.avesdrop.suite.core.design.IconAction
 
 /** A named list of file paths. Playlists only point at files; nothing is copied. */
 data class Playlist(val id: String, val name: String, val items: List<String>)
@@ -150,7 +152,12 @@ fun NamePromptDialog(title: String, initial: String, confirmLabel: String, onCon
 
 /** Pick a playlist (or make a new one) to add [paths] to. */
 @Composable
-fun AddToPlaylistDialog(store: PlaylistStore, paths: List<String>, onDismiss: () -> Unit) {
+fun AddToPlaylistDialog(
+    store: PlaylistStore,
+    paths: List<String>,
+    onAdded: () -> Unit = {}, // only when the songs went somewhere, not on Cancel
+    onDismiss: () -> Unit,
+) {
     var naming by remember { mutableStateOf(false) }
     if (naming) {
         NamePromptDialog(
@@ -159,6 +166,7 @@ fun AddToPlaylistDialog(store: PlaylistStore, paths: List<String>, onDismiss: ()
             confirmLabel = "Create",
             onConfirm = { name ->
                 store.create(name, paths)
+                onAdded()
                 onDismiss()
             },
             onDismiss = { naming = false },
@@ -173,6 +181,7 @@ fun AddToPlaylistDialog(store: PlaylistStore, paths: List<String>, onDismiss: ()
                 store.playlists.forEach { playlist ->
                     TextButton(onClick = {
                         store.add(playlist.id, paths)
+                        onAdded()
                         onDismiss()
                     }) { Text(playlist.name + "  (" + playlist.items.size + ")") }
                 }
@@ -208,7 +217,7 @@ fun PlaylistsPage(
         if (open == null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Playlists", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { naming = true }) { Text("New playlist") }
+                IconAction(R.drawable.ic_s_add, "New playlist") { naming = true }
             }
             if (playlists.isEmpty()) {
                 Text(
@@ -241,11 +250,11 @@ fun PlaylistsPage(
             }
         } else {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { onOpenChange(null) }) { Text("‹ Playlists") }
+                IconAction(R.drawable.ic_s_back, "Back to playlists") { onOpenChange(null) }
                 Text(open.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
-                TextButton(onClick = { onPlay(open, 0) }, enabled = open.items.isNotEmpty()) { Text("Play") }
-                TextButton(onClick = { renaming = open }) { Text("Rename") }
-                TextButton(onClick = { deleting = open }) { Text("Delete") }
+                IconAction(R.drawable.ic_s_play, "Play", enabled = open.items.isNotEmpty()) { onPlay(open, 0) }
+                IconAction(R.drawable.ic_s_edit, "Rename") { renaming = open }
+                IconAction(R.drawable.ic_s_delete, "Delete") { deleting = open }
             }
             HorizontalDivider()
             if (open.items.isEmpty()) {
@@ -258,7 +267,7 @@ fun PlaylistsPage(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) { itemRow(path) }
-                        TextButton(onClick = { store.removeAt(open.id, index) }) { Text("✕") }
+                        IconAction(R.drawable.ic_s_close, "Remove") { store.removeAt(open.id, index) }
                     }
                 }
             }

@@ -32,6 +32,8 @@ import com.avesdrop.suite.core.storage.AllFilesAccessScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.avesdrop.suite.core.R as CoreR
+import com.avesdrop.suite.core.design.IconAction
 
 private val MusicColors = darkColorScheme(
     primary = Color(0xFFA9A9F5),
@@ -130,12 +132,8 @@ internal fun togglePlay(controller: MediaController?, playing: Boolean) {
     }
 }
 
-private fun MediaController.playPlaylist(playlist: Playlist, index: Int, byPath: Map<String, Song>) {
-    val target = playlist.items.getOrNull(index) ?: return
-    val existing = playlist.items.filter { File(it).exists() } // a missing file would stop the player
-    if (existing.isEmpty()) return
-    playItems(mediaItemsForPaths(existing, byPath), existing.indexOf(target).coerceAtLeast(0))
-}
+/** A playlist or album waiting for the answer to "replace the queue, or open a new one?". */
+private class PlayAll(val name: String, val items: List<MediaItem>, val start: Int)
 
 @Composable
 internal fun MusicScreen(
@@ -144,12 +142,14 @@ internal fun MusicScreen(
     resumeTick: Int,
     openRequest: String?,
     onOpenRequestHandled: () -> Unit,
+    openPlayer: Boolean,
+    onOpenPlayerHandled: () -> Unit,
 ) {
     // The Music window is always dark, like the reference design.
     MaterialTheme(colorScheme = MusicColors) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             if (hasAccess) {
-                MusicShell(resumeTick, openRequest, onOpenRequestHandled)
+                MusicShell(resumeTick, openRequest, onOpenRequestHandled, openPlayer, onOpenPlayerHandled)
             } else {
                 AllFilesAccessScreen("Music", onRequestAccess)
             }
@@ -158,7 +158,13 @@ internal fun MusicScreen(
 }
 
 @Composable
-private fun MusicShell(resumeTick: Int, openRequest: String?, onOpenRequestHandled: () -> Unit) {
+private fun MusicShell(
+    resumeTick: Int,
+    openRequest: String?,
+    onOpenRequestHandled: () -> Unit,
+    openPlayer: Boolean,
+    onOpenPlayerHandled: () -> Unit,
+) {
     val context = LocalContext.current
     val controller = rememberMusicController()
     val snapshot = rememberSnapshot(controller)
@@ -189,6 +195,32 @@ private fun MusicShell(resumeTick: Int, openRequest: String?, onOpenRequestHandl
         onOpenRequestHandled()
     }
 
+    // The launcher's player was tapped: show the current song full screen.
+    LaunchedEffect(openPlayer) {
+        if (openPlayer) {
+            nowPlaying = true
+            onOpenPlayerHandled()
+        }
+    }
+
+    var asking by remember { mutableStateOf<PlayAll?>(null) }
+
+    fun playAll(name: String, items: List<MediaItem>, start: Int) {
+        if (items.isEmpty()) return
+        // With nothing queued there is nothing to lose, so no question.
+        if (snapshot.items.isEmpty()) {
+            QueueManager.playAll(name, items, start, inNewQueue = false)
+        } else {
+            asking = PlayAll(name, items, start)
+        }
+    }
+
+    fun playPlaylist(playlist: Playlist, index: Int) {
+        val target = playlist.items.getOrNull(index) ?: return
+        val existing = playlist.items.filter { File(it).exists() } // a missing file would stop the player
+        playAll(playlist.name, mediaItemsForPaths(existing, byPath), existing.indexOf(target).coerceAtLeast(0))
+    }
+
     BackHandler(enabled = nav == MusicNav.Playlists && openPlaylist != null && !nowPlaying) { openPlaylist = null }
     BackHandler(enabled = nowPlaying) { nowPlaying = false }
 
@@ -212,20 +244,41 @@ private fun MusicShell(resumeTick: Int, openRequest: String?, onOpenRequestHandl
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when (nav) {
-                    MusicNav.Songs -> SongsPage(songs, store, controller, currentPath, active = !nowPlaying)
+                    MusicNav.Songs -> SongsPage(songs, store, controller, currentPath, active = !nowPlaying) { name, items ->
+                        playAll(name, items, 0)
+                    }
                     MusicNav.Queue -> QueuePage(controller, snapshot, store)
                     MusicNav.Editor -> AudioEditorPage(songs)
                     MusicNav.Playlists -> PlaylistsPage(
                         store = store,
                         openId = openPlaylist,
                         onOpenChange = { openPlaylist = it },
-                        onPlay = { playlist, index -> controller?.playPlaylist(playlist, index, byPath) },
+                        onPlay = { playlist, index -> playPlaylist(playlist, index) },
                         itemRow = { path -> PlaylistSongRow(path, byPath, currentPath) },
                     )
                 }
             }
         }
         if (nowPlaying) NowPlayingScreen(controller, snapshot, byPath, store) { nowPlaying = false }
+    }
+
+    asking?.let { request ->
+        fun answer(inNewQueue: Boolean) {
+            QueueManager.playAll(request.name, request.items, request.start, inNewQueue)
+            asking = null
+        }
+        AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text("Play \"${request.name}\"") },
+            text = { Text("Replace the current queue, or open a new one and keep the current queue?") },
+            confirmButton = { TextButton(onClick = { answer(inNewQueue = true) }) { Text("New queue") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { asking = null }) { Text("Cancel") }
+                    TextButton(onClick = { answer(inNewQueue = false) }) { Text("Replace") }
+                }
+            },
+        )
     }
 }
 
@@ -251,9 +304,12 @@ private fun MiniPlayer(snapshot: PlayerSnapshot, controller: MediaController?, o
                     )
                 }
             }
-            TextButton(onClick = { controller?.seekToPrevious() }) { Text("Prev") }
-            TextButton(onClick = { togglePlay(controller, snapshot.playing) }) { Text(if (snapshot.playing) "Pause" else "Play") }
-            TextButton(onClick = { controller?.seekToNext() }) { Text("Next") }
+            IconAction(CoreR.drawable.ic_s_prev, "Previous") { controller?.seekToPrevious() }
+            IconAction(
+                if (snapshot.playing) CoreR.drawable.ic_s_pause else CoreR.drawable.ic_s_play,
+                if (snapshot.playing) "Pause" else "Play",
+            ) { togglePlay(controller, snapshot.playing) }
+            IconAction(CoreR.drawable.ic_s_next, "Next") { controller?.seekToNext() }
         }
     }
 }

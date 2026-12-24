@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -52,6 +51,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import com.avesdrop.suite.core.R as CoreR
+import com.avesdrop.suite.core.design.IconAction
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 
 private val NpBackground = Color(0xFF14141A)
 private val NpPanel = Color(0xFF24242D)
@@ -69,7 +73,7 @@ private fun clock(ms: Long): String {
 private enum class Transport { Prev, Next, Play, Pause }
 
 /**
- * Full-screen player: cover (tap it for the lyrics), title with a favorite heart, a waveform you can tap or drag to
+ * Full-screen player: cover (or the lyrics, switched by the button at the bottom right), title with a favorite heart, a waveform you can tap or drag to
  * seek, and the controls. The look follows the reference screenshots and is always dark.
  */
 @Composable
@@ -94,6 +98,12 @@ internal fun NowPlayingScreen(
         value = if (path == null) null else WaveformCache.peaks(context, path)
     }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
+    // Reading along shouldn't need touching the screen to keep it lit.
+    val view = LocalView.current
+    DisposableEffect(view, showLyrics) {
+        view.keepScreenOn = showLyrics
+        onDispose { view.keepScreenOn = false }
+    }
     var menu by remember { mutableStateOf(false) }
     var addTo by remember { mutableStateOf<List<String>?>(null) }
     var properties by remember { mutableStateOf<List<File>?>(null) }
@@ -132,10 +142,12 @@ internal fun NowPlayingScreen(
                     style = MaterialTheme.typography.labelLarge,
                 )
                 Box {
-                    Box(
-                        Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF2E2E38)).clickable { menu = true },
-                        contentAlignment = Alignment.Center,
-                    ) { Text("•••", color = NpText) }
+                    IconAction(
+                        CoreR.drawable.ic_s_more_horiz,
+                        "More",
+                        modifier = Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF2E2E38)),
+                        tint = NpText,
+                    ) { menu = true }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(
                             text = { Text("Add to playlist") },
@@ -159,8 +171,7 @@ internal fun NowPlayingScreen(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showLyrics = !showLyrics },
+                        .aspectRatio(1f),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (artwork != null) {
@@ -220,12 +231,14 @@ internal fun NowPlayingScreen(
                         Text(title, color = NpText, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (artist.isNotEmpty()) Text(artist, color = NpDim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Text(
-                        text = if (isFavorite) "♥" else "♡",
-                        color = if (isFavorite) NpBarPlayed else NpDim,
-                        fontSize = 32.sp,
-                        modifier = Modifier.clickable { if (path != null) store.toggleFavorite(path) }.padding(8.dp),
-                    )
+                    IconButton(onClick = { if (path != null) store.toggleFavorite(path) }, modifier = Modifier.size(52.dp)) {
+                        Icon(
+                            painterResource(if (isFavorite) CoreR.drawable.ic_s_heart else CoreR.drawable.ic_s_heart_outline),
+                            contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
+                            modifier = Modifier.size(34.dp),
+                            tint = if (isFavorite) NpBarPlayed else NpDim,
+                        )
+                    }
                 }
                 Spacer(Modifier.height(16.dp))
                 WaveformSeek(
@@ -250,23 +263,29 @@ internal fun NowPlayingScreen(
                         Text(clock(duration), color = NpDim, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    TextButton(
-                        onClick = { controller?.shuffleModeEnabled = !snapshot.shuffle },
-                        colors = ButtonDefaults.textButtonColors(contentColor = if (snapshot.shuffle) NpBarPlayed else NpDim),
-                    ) { Text(if (snapshot.shuffle) "Shuffle: on" else "Shuffle") }
-                    TextButton(
-                        onClick = { controller?.repeatMode = nextRepeat(snapshot.repeat) },
-                        colors = ButtonDefaults.textButtonColors(contentColor = if (snapshot.repeat != Player.REPEAT_MODE_OFF) NpBarPlayed else NpDim),
-                    ) {
-                        Text(
+                Box(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                        IconAction(
+                            CoreR.drawable.ic_s_shuffle,
+                            if (snapshot.shuffle) "Shuffle is on" else "Shuffle is off",
+                            tint = if (snapshot.shuffle) NpBarPlayed else NpDim,
+                        ) { controller?.shuffleModeEnabled = !snapshot.shuffle }
+                        IconAction(
+                            if (snapshot.repeat == Player.REPEAT_MODE_ONE) CoreR.drawable.ic_s_repeat_one else CoreR.drawable.ic_s_repeat,
                             when (snapshot.repeat) {
-                                Player.REPEAT_MODE_ONE -> "Repeat: one"
-                                Player.REPEAT_MODE_ALL -> "Repeat: all"
-                                else -> "Repeat"
+                                Player.REPEAT_MODE_ONE -> "Repeat one"
+                                Player.REPEAT_MODE_ALL -> "Repeat all"
+                                else -> "Repeat is off"
                             },
-                        )
+                            tint = if (snapshot.repeat != Player.REPEAT_MODE_OFF) NpBarPlayed else NpDim,
+                        ) { controller?.repeatMode = nextRepeat(snapshot.repeat) }
                     }
+                    IconAction(
+                        CoreR.drawable.ic_s_lyrics,
+                        if (showLyrics) "Hide lyrics" else "Show lyrics",
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                        tint = if (showLyrics) NpBarPlayed else NpDim,
+                    ) { showLyrics = !showLyrics }
                 }
             }
         }

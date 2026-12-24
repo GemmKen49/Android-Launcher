@@ -14,8 +14,15 @@ import androidx.media3.session.MediaController
 import com.avesdrop.suite.core.media.NamePromptDialog
 import com.avesdrop.suite.core.media.PlaylistStore
 import java.io.File
+import com.avesdrop.suite.core.R as CoreR
+import com.avesdrop.suite.core.design.IconAction
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 
-/** The play queue: tap to jump, ↑ ↓ to reorder, ✕ to remove, and the whole queue can be saved as a playlist. */
+/**
+ * The play queues, one per tab. The selected tab is the one in the player: tap a song to jump, reorder or remove with
+ * the buttons, and save the whole queue as a playlist.
+ */
 @Composable
 internal fun QueuePage(
     controller: MediaController?,
@@ -24,12 +31,35 @@ internal fun QueuePage(
     modifier: Modifier = Modifier,
 ) {
     var saving by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<SavedQueue?>(null) }
+    val board by QueueManager.board.collectAsState()
 
     Column(modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(start = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(board.queues, key = { it.id }) { queue ->
+                    FilterChip(
+                        selected = queue.id == board.active.id,
+                        onClick = { QueueManager.switchTo(queue.id) },
+                        label = { Text(queue.name, maxLines = 1) },
+                    )
+                }
+            }
+            IconAction(CoreR.drawable.ic_s_add, "New queue") { QueueManager.newQueue() }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Queue (${snapshot.items.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            TextButton(onClick = { saving = true }, enabled = snapshot.items.isNotEmpty()) { Text("Save as playlist") }
-            TextButton(onClick = { controller?.clearMediaItems() }, enabled = snapshot.items.isNotEmpty()) { Text("Clear") }
+            IconAction(CoreR.drawable.ic_s_playlist_add, "Save as playlist", enabled = snapshot.items.isNotEmpty()) { saving = true }
+            IconAction(CoreR.drawable.ic_s_clear_all, "Clear queue", enabled = snapshot.items.isNotEmpty()) { controller?.clearMediaItems() }
+            IconAction(
+                CoreR.drawable.ic_s_delete,
+                "Delete queue",
+                enabled = board.queues.size > 1 || snapshot.items.isNotEmpty(),
+            ) { deleting = board.active }
         }
         if (snapshot.items.isEmpty()) {
             Text(
@@ -46,6 +76,7 @@ internal fun QueuePage(
                         .fillMaxWidth()
                         .clickable {
                             controller?.seekToDefaultPosition(index)
+                            controller?.prepare()
                             controller?.play()
                         },
                     verticalAlignment = Alignment.CenterVertically,
@@ -68,9 +99,11 @@ internal fun QueuePage(
                             )
                         }
                     }
-                    TextButton(onClick = { controller?.moveMediaItem(index, index - 1) }, enabled = index > 0) { Text("↑") }
-                    TextButton(onClick = { controller?.moveMediaItem(index, index + 1) }, enabled = index < snapshot.items.lastIndex) { Text("↓") }
-                    TextButton(onClick = { controller?.removeMediaItem(index) }) { Text("✕") }
+                    IconAction(CoreR.drawable.ic_s_up, "Move up", enabled = index > 0) { controller?.moveMediaItem(index, index - 1) }
+                    IconAction(CoreR.drawable.ic_s_down, "Move down", enabled = index < snapshot.items.lastIndex) {
+                        controller?.moveMediaItem(index, index + 1)
+                    }
+                    IconAction(CoreR.drawable.ic_s_close, "Remove") { controller?.removeMediaItem(index) }
                 }
             }
         }
@@ -86,6 +119,20 @@ internal fun QueuePage(
                 saving = false
             },
             onDismiss = { saving = false },
+        )
+    }
+    deleting?.let { queue ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete queue?") },
+            text = { Text("\"${queue.name}\" is removed. The songs themselves are not touched.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    QueueManager.delete(queue.id)
+                    deleting = null
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
     }
 }

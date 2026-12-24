@@ -15,6 +15,9 @@ import com.avesdrop.suite.core.registry.EXTRA_OPEN_PATH
 import com.avesdrop.suite.core.storage.canManageAllFiles
 import com.avesdrop.suite.core.storage.requestAllFilesAccess
 
+/** Set by the launcher's player: open straight onto the current song. */
+internal const val EXTRA_NOW_PLAYING = "com.avesdrop.suite.music.NOW_PLAYING"
+
 /** Registry entry; :app collects these. */
 val MusicApp = AppEntry(
     id = "music",
@@ -32,11 +35,15 @@ class MusicActivity : ComponentActivity() {
     private var hasAccess by mutableStateOf(false)
     private var resumeTick by mutableIntStateOf(0)
     private var openRequest by mutableStateOf<String?>(null)
+    private var openPlayer by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) openRequest = intent.getStringExtra(EXTRA_OPEN_PATH)
+        if (savedInstanceState == null) {
+            openRequest = intent.getStringExtra(EXTRA_OPEN_PATH)
+            openPlayer = intent.getBooleanExtra(EXTRA_NOW_PLAYING, false)
+        }
         setContent {
             SuiteTheme {
                 MusicScreen(
@@ -45,6 +52,8 @@ class MusicActivity : ComponentActivity() {
                     resumeTick = resumeTick,
                     openRequest = openRequest,
                     onOpenRequestHandled = { openRequest = null },
+                    openPlayer = openPlayer,
+                    onOpenPlayerHandled = { openPlayer = false },
                 )
             }
         }
@@ -53,6 +62,7 @@ class MusicActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.getStringExtra(EXTRA_OPEN_PATH)?.let { openRequest = it }
+        if (intent.getBooleanExtra(EXTRA_NOW_PLAYING, false)) openPlayer = true
     }
 
     // The user grants access in system settings, and new songs may have appeared: refresh every time we come back.

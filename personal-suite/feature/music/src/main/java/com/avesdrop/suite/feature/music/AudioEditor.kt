@@ -27,6 +27,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import com.avesdrop.suite.core.R as CoreR
+import com.avesdrop.suite.core.design.IconAction
 
 private fun preciseLabel(ms: Long): String {
     val total = ms.coerceAtLeast(0)
@@ -166,7 +168,7 @@ private fun AudioEditorScreen(song: Song, onClose: () -> Unit) {
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onClose) { Text("‹ Songs") }
+            IconAction(CoreR.drawable.ic_s_back, "Back to songs", onClick = onClose)
             Column(Modifier.weight(1f)) {
                 Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 Text(song.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
@@ -229,11 +231,15 @@ private fun AudioEditorScreen(song: Song, onClose: () -> Unit) {
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { playing = !playing }) { Text(if (playing) "Stop" else "Preview selection") }
-            Button(
-                onClick = { asking = true },
+            IconAction(
+                if (playing) CoreR.drawable.ic_s_stop else CoreR.drawable.ic_s_play,
+                if (playing) "Stop" else "Preview selection",
+            ) { playing = !playing }
+            IconAction(
+                CoreR.drawable.ic_s_save,
+                "Save",
                 enabled = outType != null && !saving && range.endInclusive - range.start >= 500f,
-            ) { Text("Save…") }
+            ) { asking = true }
         }
     }
 

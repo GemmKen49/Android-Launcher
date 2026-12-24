@@ -22,6 +22,18 @@ internal class QueueKeeper(private val player: ExoPlayer) : Player.Listener {
     private var known: Set<String> = emptySet()
     private var failures = 0
 
+    /** The player is about to get a different queue: its order starts afresh from the current song. */
+    fun reset() {
+        known = emptySet()
+    }
+
+    /** "Play next" has to mean next in the shuffled order as well. */
+    fun placeNext(mediaId: String) {
+        if (!player.shuffleModeEnabled) return
+        val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == mediaId } ?: return
+        reorder { moveAfter(it, index, player.currentMediaItemIndex) }
+    }
+
     override fun onPlaybackStateChanged(playbackState: Int) {
         if (playbackState == Player.STATE_READY) failures = 0
         if (playbackState == Player.STATE_ENDED && player.repeatMode == Player.REPEAT_MODE_ALL && player.mediaItemCount > 0) {
