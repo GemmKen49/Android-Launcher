@@ -1,26 +1,78 @@
-name: Build APK
+name: Extract and Build APK
 
-on: push
+on:
+  push:
+    branches: [main]
+    paths: [personal-suite.zip]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Run one at a time so two uploads can't commit over each other.
+concurrency:
+  group: extract-and-build-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      # Takes the latest branch tip, so a queued run sees the previous run's commit.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref_name }}
 
-      - name: Unzip project
-        run: unzip -q personal-suite.zip
+      - name: Extract personal-suite.zip
+        run: |
+          set -euo pipefail
+          if [ ! -f personal-suite.zip ]; then
+            echo "::error::personal-suite.zip was not found in the repository root."
+            exit 1
+          fi
+          tmp="$RUNNER_TEMP/extract"
+          rm -rf "$tmp"
+          mkdir -p "$tmp"
+          unzip -q personal-suite.zip -d "$tmp"
 
-      - uses: actions/setup-java@v4
+          # Validate before touching the existing folder.
+          if [ ! -f "$tmp/personal-suite/settings.gradle.kts" ]; then
+            echo "::error::The zip must contain personal-suite/settings.gradle.kts."
+            exit 1
+          fi
+          secrets_found=$(find "$tmp/personal-suite" -type f \( -name '*.jks' -o -name '*.keystore' -o -name local.properties \) -printf '%P\n')
+          if [ -n "$secrets_found" ]; then
+            echo "::error::Remove these from the zip before uploading: $secrets_found"
+            exit 1
+          fi
+
+          # Replace the folder so files deleted from the zip are deleted from the repo too.
+          rm -rf personal-suite
+          mv "$tmp/personal-suite" personal-suite
+
+      - name: Commit extracted project
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A personal-suite
+          if git diff --cached --quiet; then
+            echo "No source changes to commit."
+          else
+            git commit -m "Extract personal-suite.zip"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
       # Uses a Gradle install instead of the wrapper, so it works before the wrapper is committed.
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
         with:
-          gradle-version: 8.13
-          build-root-directory: personal-suite
+          gradle-version: '8.13'
 
       - name: Restore signing key
         env:
@@ -41,8 +93,8 @@ jobs:
           SUITE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleDebug --stacktrace
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
-          name: suite-debug-apk
+          name: suite-debug-apk-${{ github.run_number }}
           path: personal-suite/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
