@@ -125,6 +125,7 @@ internal fun togglePlay(controller: MediaController?, playing: Boolean) {
         controller.pause()
     } else {
         if (controller.playbackState == Player.STATE_ENDED) controller.seekToDefaultPosition(0)
+        if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
         controller.play()
     }
 }
@@ -184,7 +185,7 @@ private fun MusicShell(resumeTick: Int, openRequest: String?, onOpenRequestHandl
         val path = openRequest ?: return@LaunchedEffect
         val connected = controller ?: return@LaunchedEffect
         val file = File(path)
-        if (file.isFile) connected.playItems(listOf(byPath[path]?.let(::mediaItemFor) ?: mediaItemForFile(file)), 0)
+        if (file.isFile) connected.playNow(byPath[path]?.let(::mediaItemFor) ?: mediaItemForFile(file))
         onOpenRequestHandled()
     }
 

@@ -3,7 +3,9 @@ package com.avesdrop.suite.feature.music
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.provider.MediaStore
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -19,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -41,11 +45,13 @@ internal data class Song(
     val album: String,
     val durationMs: Long,
     val size: Long,
+    val albumArtist: String = "",
+    val albumFolder: String = "", // the folder directly under Music; empty for a song lying in Music itself
 ) {
     val uri: Uri get() = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
 }
 
-/** Every song on the device. Blocking: call off the main thread. */
+/** Every song under the Music folder. Blocking: call off the main thread. */
 internal fun loadSongs(context: Context): List<Song> {
     val projection = arrayOf(
         MediaStore.Audio.Media._ID,
@@ -56,6 +62,8 @@ internal fun loadSongs(context: Context): List<Song> {
         MediaStore.Audio.Media.DATA,
         MediaStore.Audio.Media.SIZE,
     )
+    @Suppress("DEPRECATION")
+    val root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).path
     val result = ArrayList<Song>()
     context.contentResolver.query(
         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -66,16 +74,19 @@ internal fun loadSongs(context: Context): List<Song> {
     )?.use { cursor ->
         while (cursor.moveToNext()) {
             val path = cursor.getString(5) ?: continue
+            val folder = folderAlbum(path, root) ?: continue
             fun clean(value: String?) = value?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: ""
             result.add(
                 Song(
                     id = cursor.getLong(0),
                     path = path,
                     title = clean(cursor.getString(1)).ifEmpty { File(path).nameWithoutExtension },
-                    artist = clean(cursor.getString(2)),
-                    album = clean(cursor.getString(3)),
+                    artist = clean(cursor.getString(2)).ifEmpty { folder.artist },
+                    album = folder.album,
                     durationMs = cursor.getLong(4),
                     size = cursor.getLong(6),
+                    albumArtist = folder.artist,
+                    albumFolder = folder.folder,
                 ),
             )
         }
@@ -92,6 +103,7 @@ internal fun mediaItemFor(song: Song): MediaItem =
                 .setTitle(song.title)
                 .setArtist(song.artist.ifEmpty { null })
                 .setAlbumTitle(song.album.ifEmpty { null })
+                .setAlbumArtist(song.albumArtist.ifEmpty { null })
                 .build(),
         )
         .build()
@@ -141,21 +153,26 @@ internal fun SongsPage(
     var view by rememberSaveable { mutableStateOf("songs") } // "songs", "albums" or "artists"
     var group by rememberSaveable { mutableStateOf<String?>(null) }
     var addTo by remember { mutableStateOf<List<String>?>(null) }
+    val context = LocalContext.current
 
     BackHandler(enabled = active && group != null) { group = null }
 
-    fun groupName(song: Song) = if (view == "albums") song.album.ifEmpty { "Unknown album" } else song.artist.ifEmpty { "Unknown artist" }
+    // Albums are grouped by their folder, so two artists' albums with the same name stay apart.
+    fun groupKey(song: Song) =
+        if (view == "albums") song.albumFolder else song.albumArtist.ifEmpty { song.artist }.ifEmpty { "Unknown artist" }
+    fun groupLabel(song: Song) = if (view == "albums") song.album.ifEmpty { "No album" } else groupKey(song)
 
     val groups = remember(songs, view) {
         if (view == "songs") {
             emptyList()
         } else {
-            songs.orEmpty().groupBy { groupName(it) }.toList().sortedWith { a, b -> naturalCompare(a.first, b.first) }
+            songs.orEmpty().groupBy { groupKey(it) }.toList()
+                .sortedWith { a, b -> naturalCompare(groupLabel(a.second.first()), groupLabel(b.second.first())) }
         }
     }
     val source = remember(songs, view, group) {
         val all = songs.orEmpty()
-        if (view != "songs" && group != null) all.filter { groupName(it) == group } else all
+        if (view != "songs" && group != null) all.filter { groupKey(it) == group } else all
     }
     val terms = remember(query) { query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() } }
     val shown = remember(source, terms) {
@@ -171,7 +188,11 @@ internal fun SongsPage(
     val showingGroups = view != "songs" && group == null
 
     Column(modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             listOf("songs" to "Songs", "albums" to "Albums", "artists" to "Artists").forEach { (key, label) ->
                 FilterChip(
                     selected = view == key,
@@ -182,12 +203,24 @@ internal fun SongsPage(
                     label = { Text(label) },
                 )
             }
+            Spacer(Modifier.weight(1f))
+            // Adds what this screen lists: everything, the open album or artist, or the search matches.
+            val listed = if (showingGroups) songs.orEmpty() else shown
+            IconButton(
+                onClick = {
+                    val added = controller?.addToQueue(listed.map(::mediaItemFor)) ?: return@IconButton
+                    Toast.makeText(context, if (added == 1) "Added 1 song" else "Added $added songs", Toast.LENGTH_SHORT).show()
+                },
+                enabled = controller != null && listed.isNotEmpty(),
+            ) {
+                Icon(painterResource(R.drawable.ic_add_all), contentDescription = "Add all to queue")
+            }
         }
         if (!showingGroups) {
             if (view != "songs" && group != null) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { group = null }) { Text(if (view == "albums") "‹ Albums" else "‹ Artists") }
-                    Text(group.orEmpty(), style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
+                    Text(source.firstOrNull()?.let { groupLabel(it) }.orEmpty(), style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
                     TextButton(onClick = { controller?.playItems(source.map(::mediaItemFor), 0) }, enabled = source.isNotEmpty()) { Text("Play") }
                 }
             }
@@ -206,9 +239,11 @@ internal fun SongsPage(
             showingGroups -> LazyColumn(Modifier.weight(1f)) {
                 itemsIndexed(groups, key = { _, entry -> entry.first }) { _, entry ->
                     Column(Modifier.fillMaxWidth().clickable { group = entry.first }.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Text(entry.first, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val first = entry.second.first()
+                        Text(groupLabel(first), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val by = if (view == "albums" && first.albumArtist.isNotEmpty()) "${first.albumArtist} · " else ""
                         Text(
-                            "${entry.second.size} songs",
+                            by + "${entry.second.size} songs",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -217,14 +252,14 @@ internal fun SongsPage(
             }
             shown.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("No matches") }
             else -> LazyColumn(Modifier.weight(1f)) {
-                itemsIndexed(shown, key = { _, song -> song.id }) { index, song ->
+                itemsIndexed(shown, key = { _, song -> song.id }) { _, song ->
                     var menu by remember { mutableStateOf(false) }
                     Box {
                         SongLine(
                             song = song,
                             playing = song.path == currentPath,
                             modifier = Modifier.combinedClickable(
-                                onClick = { controller?.playItems(shown.map(::mediaItemFor), index) },
+                                onClick = { controller?.playNow(mediaItemFor(song)) },
                                 onLongClick = { menu = true },
                             ),
                             onMenu = { menu = true },
@@ -234,14 +269,14 @@ internal fun SongsPage(
                                 text = { Text("Play next") },
                                 onClick = {
                                     menu = false
-                                    controller?.let { it.addMediaItem(it.currentMediaItemIndex + 1, mediaItemFor(song)) }
+                                    controller?.playNext(mediaItemFor(song))
                                 },
                             )
                             DropdownMenuItem(
                                 text = { Text("Add to queue") },
                                 onClick = {
                                     menu = false
-                                    controller?.addMediaItem(mediaItemFor(song))
+                                    controller?.addToQueue(listOf(mediaItemFor(song)))
                                 },
                             )
                             DropdownMenuItem(

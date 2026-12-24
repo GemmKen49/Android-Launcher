@@ -30,7 +30,17 @@ class AppsProvider(private val context: Context) : SearchProvider {
         return AppCatalog.get(context).items.value
             .filterIsInstance<LauncherItem.Installed>()
             .filter { it.key !in hidden }
-            .mapNotNull { item -> matchScore(query, item.label).takeIf { it > 0 }?.let(item::toResult) }
+            .mapNotNull { item ->
+                val byLabel = matchScore(query, item.label)
+                if (byLabel > 0) return@mapNotNull item.toResult(byLabel)
+                // Then by package name, ranked below name matches. The row shows the package so the match makes sense.
+                val name = item.component.packageName
+                if (name.contains(query.trim(), ignoreCase = true)) item.toResult(PACKAGE_SCORE).copy(subtitle = name) else null
+            }
+    }
+
+    private companion object {
+        const val PACKAGE_SCORE = 20
     }
 }
 

@@ -26,7 +26,9 @@ class MusicService : MediaSessionService() {
                 true, // handle audio focus: pause for calls, duck for navigation prompts
             )
             .setHandleAudioBecomingNoisy(true) // pause when headphones are unplugged
+            .setWakeMode(C.WAKE_MODE_LOCAL) // keep the CPU awake between songs while the screen is off
             .build()
+        player.addListener(QueueKeeper(player))
         session = MediaSession.Builder(this, player).build()
     }
 

@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.avesdrop.suite.core.apps.AppIcon
 import com.avesdrop.suite.core.prefs.LocalAppearance
+import com.avesdrop.suite.core.apps.LauncherItem
 import com.avesdrop.suite.core.search.SearchResult
 
 /** One row in the search results. Tap runs the result's own navigation, long-press shows [actions] if any. */
@@ -88,6 +89,11 @@ fun SearchResultCard(
                 maxLines = 1,
             )
         }
-        ActionMenu(expanded = menuOpen, onDismiss = { menuOpen = false }, actions = actions)
+        ActionMenu(
+            expanded = menuOpen,
+            onDismiss = { menuOpen = false },
+            actions = actions,
+            header = (result.item as? LauncherItem.Installed)?.component?.packageName,
+        )
     }
 }

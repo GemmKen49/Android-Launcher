@@ -91,13 +91,26 @@ fun AppCell(
                 )
             }
         }
-        ActionMenu(expanded = menuOpen, onDismiss = { menuOpen = false }, actions = actions)
+        ActionMenu(
+            expanded = menuOpen,
+            onDismiss = { menuOpen = false },
+            actions = actions,
+            header = (item as? LauncherItem.Installed)?.component?.packageName,
+        )
     }
 }
 
 @Composable
-fun ActionMenu(expanded: Boolean, onDismiss: () -> Unit, actions: List<CellAction>) {
+fun ActionMenu(expanded: Boolean, onDismiss: () -> Unit, actions: List<CellAction>, header: String? = null) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        if (header != null) {
+            Text(
+                text = header,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
         actions.forEach { action ->
             DropdownMenuItem(
                 text = { Text(action.label) },
