@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.File
+import com.avesdrop.suite.core.design.rememberKeptListState
 
 /** Storage volumes with usage, plus shortcuts to the usual folders. Tapping one opens it in the Files page. */
 @Composable
@@ -33,6 +34,7 @@ internal fun StoragePage(roots: List<StorageRoot>, onOpenPath: (String) -> Unit,
     }
 
     LazyColumn(
+        state = rememberKeptListState("files:storage"),
         modifier = modifier,
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),

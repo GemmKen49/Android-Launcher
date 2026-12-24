@@ -19,7 +19,6 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -57,6 +56,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
+import com.avesdrop.suite.core.design.rememberKeptListState
 
 private const val MAX_ZOOM = 5f
 private const val MAX_BITMAP_SIDE = 4096
@@ -150,7 +150,7 @@ internal fun PdfViewer(file: File, startPage: Int, onPageChanged: (Int) -> Unit,
         return
     }
 
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = startPage.coerceIn(0, pdf.pageCount - 1))
+    val listState = rememberKeptListState("pdf:${file.path}", initialIndex = startPage.coerceIn(0, pdf.pageCount - 1).takeIf { it > 0 })
     var zoom by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) } // where the page area's top-left sits on screen (px, 0 or negative)
     var offsetY by remember { mutableFloatStateOf(0f) }

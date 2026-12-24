@@ -34,6 +34,7 @@ import java.io.File
 import java.util.UUID
 import com.avesdrop.suite.core.R
 import com.avesdrop.suite.core.design.IconAction
+import com.avesdrop.suite.core.design.rememberKeptListState
 
 /** A named list of file paths. Playlists only point at files; nothing is copied. */
 data class Playlist(val id: String, val name: String, val items: List<String>)
@@ -206,6 +207,7 @@ fun PlaylistsPage(
     onPlay: (Playlist, Int) -> Unit,
     itemRow: @Composable (path: String) -> Unit,
     modifier: Modifier = Modifier,
+    scrollKey: String = "video", // keeps the scroll positions of the video and music playlists apart
 ) {
     val playlists = store.playlists
     val open = openId?.let { id -> playlists.firstOrNull { it.id == id } }
@@ -226,7 +228,7 @@ fun PlaylistsPage(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            LazyColumn(Modifier.weight(1f)) {
+            LazyColumn(Modifier.weight(1f), state = rememberKeptListState("playlists:$scrollKey")) {
                 itemsIndexed(playlists, key = { _, playlist -> playlist.id }) { _, playlist ->
                     var menu by remember { mutableStateOf(false) }
                     Column {
@@ -260,7 +262,7 @@ fun PlaylistsPage(
             if (open.items.isEmpty()) {
                 Text("This playlist is empty.", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            LazyColumn(Modifier.weight(1f)) {
+            LazyColumn(Modifier.weight(1f), state = rememberKeptListState("playlists:$scrollKey:${open.id}")) {
                 itemsIndexed(open.items, key = { index, path -> "$index:$path" }) { index, path ->
                     Row(
                         Modifier.fillMaxWidth().combinedClickable(onClick = { onPlay(open, index) }, onLongClick = {}),

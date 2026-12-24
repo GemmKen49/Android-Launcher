@@ -45,6 +45,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import com.avesdrop.suite.core.design.rememberKeptListState
+import com.avesdrop.suite.core.design.rememberKeptGridState
 
 internal data class Album(val id: Long, val name: String, val items: List<MediaItem>) {
     val cover: MediaItem get() = items.first()
@@ -77,6 +79,7 @@ internal fun PhotosGrid(
     selection: Set<String> = emptySet(),
     onSelect: (MediaItem) -> Unit = {},
     onSelectDay: (List<MediaItem>) -> Unit = {},
+    scrollKey: String? = null,
 ) {
     val groups = remember(items) {
         val today = LocalDate.now()
@@ -85,12 +88,13 @@ internal fun PhotosGrid(
     }
 
     if (dynamic) {
-        DynamicPhotosList(groups, columns, onOpen, selection, onSelect, onSelectDay, modifier)
+        DynamicPhotosList(groups, columns, onOpen, selection, onSelect, onSelectDay, modifier, scrollKey)
         return
     }
 
     val gap = LocalAppearance.current.galleryGap.dp
     LazyVerticalGrid(
+        state = rememberKeptGridState(scrollKey),
         columns = GridCells.Fixed(columns.coerceAtLeast(1)),
         modifier = modifier,
         contentPadding = PaddingValues(gap),
@@ -202,6 +206,7 @@ private fun DynamicPhotosList(
     onSelect: (MediaItem) -> Unit,
     onSelectDay: (List<MediaItem>) -> Unit,
     modifier: Modifier,
+    scrollKey: String?,
 ) {
     BoxWithConstraints(modifier) {
         val gapDp = LocalAppearance.current.galleryGap.toFloat()
@@ -212,6 +217,7 @@ private fun DynamicPhotosList(
         }
 
         LazyColumn(
+            state = rememberKeptListState(scrollKey?.let { "$it:dynamic" }),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(gapDp.dp),
             verticalArrangement = Arrangement.spacedBy(gapDp.dp),
@@ -244,6 +250,7 @@ private fun DynamicPhotosList(
 @Composable
 internal fun AlbumsGrid(albums: List<Album>, onOpen: (Album) -> Unit, modifier: Modifier = Modifier) {
     LazyVerticalGrid(
+        state = rememberKeptGridState("gallery:albums"),
         columns = GridCells.Fixed(2),
         modifier = modifier,
         contentPadding = PaddingValues(12.dp),

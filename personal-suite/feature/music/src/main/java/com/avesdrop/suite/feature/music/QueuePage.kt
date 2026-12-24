@@ -18,6 +18,7 @@ import com.avesdrop.suite.core.R as CoreR
 import com.avesdrop.suite.core.design.IconAction
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import com.avesdrop.suite.core.design.rememberKeptListState
 
 /**
  * The play queues, one per tab. The selected tab is the one in the player: tap a song to jump, reorder or remove with
@@ -68,7 +69,7 @@ internal fun QueuePage(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        LazyColumn(Modifier.weight(1f)) {
+        LazyColumn(Modifier.weight(1f), state = rememberKeptListState("music:queue:${board.active.id}")) {
             itemsIndexed(snapshot.items, key = { index, item -> "$index:${item.mediaId}" }) { index, item ->
                 val current = index == snapshot.index
                 Row(

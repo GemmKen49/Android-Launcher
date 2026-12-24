@@ -12,9 +12,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -50,6 +48,8 @@ import com.avesdrop.suite.core.search.SearchResult
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import com.avesdrop.suite.core.design.rememberKeptScrollState
+import com.avesdrop.suite.core.design.rememberKeptGridState
 
 internal const val DOCK_SLOTS = 8
 
@@ -126,7 +126,7 @@ fun LauncherScreen(
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val pageHeight = maxHeight
                 val containerWidthDp = maxWidth.value - 32f
-                val scrollState = rememberScrollState()
+                val scrollState = rememberKeptScrollState("launcher:widgets")
                 val fling = ScrollableDefaults.flingBehavior()
                 val density = LocalDensity.current
 
@@ -135,7 +135,6 @@ fun LauncherScreen(
                 val homeVisible by remember { derivedStateOf { snap.progress < 1f } }
                 val barVisible by remember { derivedStateOf { snap.progress > 0f } }
                 val snapped by remember { derivedStateOf { snap.progress >= 1f } }
-                val atHome by remember { derivedStateOf { snap.progress <= 0f } }
                 val barTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + appearance.snapBarHeight.dp
 
                 // Pressing Home closes the drawer and returns to the home state.
@@ -145,8 +144,6 @@ fun LauncherScreen(
                         snap.settle(0)
                     }
                 }
-                // The widgets start from their top again next time.
-                LaunchedEffect(atHome) { if (atHome) scrollState.scrollTo(0) }
                 BackHandler(enabled = snapped && !drawerVisible && !statsVisible) { snap.settle(0) }
 
                 Box(
@@ -356,7 +353,7 @@ private fun Drawer(
     var focused by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var activeLetter by remember { mutableStateOf<Char?>(null) }
-    val gridState = rememberLazyGridState()
+    val gridState = rememberKeptGridState("launcher:drawer")
     val searching = focused || query.isNotEmpty() || filters.isNotEmpty()
 
     val results by produceState(emptyList<SearchResult>(), query, filters, searching) {

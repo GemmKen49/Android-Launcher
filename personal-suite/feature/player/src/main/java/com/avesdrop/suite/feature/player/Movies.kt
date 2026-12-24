@@ -44,6 +44,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.avesdrop.suite.core.design.PullToReload
+import com.avesdrop.suite.core.design.rememberKeptListState
+import com.avesdrop.suite.core.media.rescanFolders
 import com.avesdrop.suite.core.media.PlaylistStore
 import com.avesdrop.suite.core.media.naturalCompare
 import kotlinx.coroutines.Dispatchers
@@ -65,7 +68,8 @@ private class MovieMeta(val description: String, val poster: String?)
 private object MovieStore {
     private fun file(context: Context) = File(context.applicationContext.filesDir, "movies_meta.json")
 
-    fun posterFile(context: Context, name: String) = File(File(context.applicationContext.filesDir, "movie_posters"), name)
+    fun posterFile(context: Context, name: String): File =
+        File(File(context.applicationContext.filesDir, "movie_posters"), name)
 
     /** Description and image name of every film, by folder path. */
     fun load(context: Context): Map<String, MovieMeta> =
@@ -86,26 +90,23 @@ private object MovieStore {
     }
 }
 
-/** One playable file of a film, with what its pill shows ("01", "Recap"). */
-internal class MovieFile(val file: File, val label: String)
-
-/** A strip of pills: "Episodes", "Extras", "Extra 1", "Recaps". */
-internal class MovieSection(val title: String, val files: List<MovieFile>)
-
+/** A whole title: every season folder of it, shown as one film. */
 internal class Movie(
-    val folder: File,
+    val folder: File, // the first season's folder, which the description and picture are stored under
+    val folders: List<File>, // every folder of the title, extras folders included
+    val seasonFolders: List<File>,
     val baseTitle: String,
-    val season: Int?,
+    val seasons: List<Int>,
     val description: String,
     val poster: File?,
     val sections: List<MovieSection>,
-    val extraFolders: List<File>,
 ) {
     val title: String get() = baseTitle
     val allFiles: List<MovieFile> get() = sections.flatMap { it.files }
 
-    /** The episodes (or, for a folder that only holds extras, everything) counted for the "12 episodes" line. */
-    val episodeCount: Int get() = sections.firstOrNull { it.title == "Episodes" }?.files?.size ?: allFiles.size
+    /** The episodes (or, for a title that only holds extras, everything) counted for the "12 episodes" line. */
+    val episodeCount: Int
+        get() = sections.filter { it.title == "Episodes" }.sumOf { it.files.size }.takeIf { it > 0 } ?: allFiles.size
 }
 
 private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "3gp", "flv", "wmv")
@@ -167,13 +168,10 @@ private fun byNumber(files: List<Pair<ParsedFile?, MovieFile>>): List<MovieFile>
     files.sortedWith(compareBy<Pair<ParsedFile?, MovieFile>> { it.first?.number ?: -1 }.thenComparator { a, b -> naturalCompare(a.second.file.name, b.second.file.name) })
         .map { it.second }
 
-/** A film folder as found on disk, before the saved descriptions and pictures are added. */
-private class ScannedMovie(val folder: File, val tags: FolderTags, val sections: List<MovieSection>, val extraFolders: List<File>)
-
 /**
  * Reads Movies/Shows. A folder "Title [SEASON 1]" holds the episodes; "Title [SEASON 1] [EXTRAS]" and
- * "Title [SEASON 1] [EXTRAS 2]" hold extras of that same film; recaps are told apart by their names.
- * Sections come out as Episodes, Extras, Extra N, Recaps.
+ * "Title [SEASON 1] [EXTRAS 2]" hold extras of that season; recaps are told apart by their names.
+ * Sections come out as Episodes, Extras, Extra N, Recaps. Seasons are put together afterwards.
  */
 private fun scanMovies(): List<ScannedMovie> {
     val folders = moviesRoot().listFiles { f -> f.isDirectory && !f.name.startsWith(".") } ?: return emptyList()
@@ -212,11 +210,11 @@ private fun scanMovies(): List<ScannedMovie> {
         }
 
         val sections = ArrayList<MovieSection>()
-        if (episodes.isNotEmpty()) sections.add(MovieSection("Episodes", byNumber(episodes)))
-        if (extras.isNotEmpty()) sections.add(MovieSection("Extras", byNumber(extras)))
-        for ((number, list) in numbered) sections.add(MovieSection("Extra $number", byNumber(list)))
-        if (recaps.isNotEmpty()) sections.add(MovieSection("Recaps", byNumber(recaps)))
-        return ScannedMovie(folder, tags, sections, attachedExtras.map { it.first })
+        if (episodes.isNotEmpty()) sections.add(MovieSection("Episodes", byNumber(episodes), folder))
+        if (extras.isNotEmpty()) sections.add(MovieSection("Extras", byNumber(extras), folder))
+        for ((number, list) in numbered) sections.add(MovieSection("Extra $number", byNumber(list), folder))
+        if (recaps.isNotEmpty()) sections.add(MovieSection("Recaps", byNumber(recaps), folder))
+        return ScannedMovie(folder, tags.base, tags.season, sections, attachedExtras.map { it.first })
     }
 
     val result = ArrayList<ScannedMovie>()
@@ -232,12 +230,17 @@ private fun scanMovies(): List<ScannedMovie> {
     return result
 }
 
-/** The files of one section of a film, in order. Used to rebuild the queue of a playing tab. */
-internal fun movieSectionPaths(folder: File, section: String): List<String> =
-    scanMovies().firstOrNull { it.folder.path == folder.path }
-        ?.sections?.firstOrNull { it.title == section }
-        ?.files?.map { it.file.path }
-        .orEmpty()
+/** The files of one section, in order. Used to rebuild the queue of a playing tab. */
+internal fun movieSectionPaths(folder: File, section: String): List<String> {
+    val scanned = scanMovies()
+    val own = scanned.firstOrNull { it.folder.path == folder.path } ?: return emptyList()
+    val sections = if (section == "Episodes") {
+        own.sections // one season
+    } else {
+        showSections(groupByTitle(scanned).first { group -> own in group }) // shared by every season
+    }
+    return sections.firstOrNull { it.title == section }?.files?.map { it.file.path }.orEmpty()
+}
 
 @Suppress("DEPRECATION")
 private fun moviesRoot(): File = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Shows")
@@ -245,31 +248,34 @@ private fun moviesRoot(): File = File(Environment.getExternalStoragePublicDirect
 /** Blocking: call off the main thread. */
 private fun loadMovies(context: Context): List<Movie> {
     val meta = MovieStore.load(context)
-    return scanMovies().map { scanned ->
-        val info = meta[scanned.folder.path]
-        val own = info?.poster?.let { MovieStore.posterFile(context, it) }?.takeIf { it.isFile }
-        val inFolder = own ?: scanned.folder.listFiles()?.firstOrNull { f ->
-            f.isFile && f.extension.lowercase() in IMAGE_EXTENSIONS && f.nameWithoutExtension.lowercase() in POSTER_NAMES
+    return groupByTitle(scanMovies()).map { group ->
+        val seasonFolders = group.map { it.folder }
+        val saved = seasonFolders.mapNotNull { meta[it.path] }
+        val own = saved.firstNotNullOfOrNull { info ->
+            info.poster?.let { MovieStore.posterFile(context, it) }?.takeIf { it.isFile }
+        }
+        val inFolder = own ?: seasonFolders.firstNotNullOfOrNull { folder ->
+            folder.listFiles()?.firstOrNull { f ->
+                f.isFile && f.extension.lowercase() in IMAGE_EXTENSIONS && f.nameWithoutExtension.lowercase() in POSTER_NAMES
+            }
         }
         Movie(
-            folder = scanned.folder,
-            baseTitle = scanned.tags.base,
-            season = scanned.tags.season,
-            description = info?.description.orEmpty(),
+            folder = seasonFolders.first(),
+            folders = seasonFolders + group.flatMap { it.extraFolders },
+            seasonFolders = seasonFolders,
+            baseTitle = group.first().title,
+            seasons = group.mapNotNull { it.season }.distinct(),
+            description = saved.firstOrNull { it.description.isNotBlank() }?.description.orEmpty(),
             poster = inFolder,
-            sections = scanned.sections,
-            extraFolders = scanned.extraFolders,
+            sections = showSections(group),
         )
-    }.sortedWith { a, b ->
-        val byTitle = naturalCompare(a.title, b.title)
-        if (byTitle != 0) byTitle else (a.season ?: 0).compareTo(b.season ?: 0)
-    }
+    }.sortedWith { a, b -> naturalCompare(a.title, b.title) }
 }
 
-/** "12 episodes", or "Season 1, 12 episodes" for a film with a season. */
+/** The episode count line, with the length of everything in the film once it is known. */
 private fun countLine(movie: Movie): String {
-    val noun = if (movie.episodeCount == 1) "1 episode" else "${movie.episodeCount} episodes"
-    return movie.season?.let { "Season $it, $noun" } ?: noun
+    val line = countText(movie.seasons, movie.episodeCount)
+    return DurationStore.total(movie.allFiles)?.let { "$line · ${lengthText(it)}" } ?: line
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -335,26 +341,38 @@ internal fun MoviesContent(
     val movies by produceState<List<Movie>?>(null, refresh) { value = withContext(Dispatchers.IO) { loadMovies(context) } }
     var editing by remember { mutableStateOf<Movie?>(null) }
 
+    // Lengths are read in the background and fill in as they arrive.
+    LaunchedEffect(movies) {
+        DurationStore.measure(context, movies.orEmpty().flatMap { it.allFiles }.map { it.file })
+    }
+
     BackHandler(enabled = focused && page.movie != null) { onChange(page.copy(movie = null, label = "Movies")) }
 
     val list = movies
-    val open = page.movie?.let { path -> list?.firstOrNull { it.folder.path == path } }
-    Box(Modifier.fillMaxSize()) {
+    val open = page.movie?.let { path -> list?.firstOrNull { movie -> movie.folders.any { it.path == path } } }
+    PullToReload(
+        onReload = {
+            rescanFolders(context, Environment.DIRECTORY_MOVIES)
+            refresh++
+        },
+        modifier = Modifier.fillMaxSize(),
+    ) {
         when {
             list == null -> Text("Loading…", Modifier.align(Alignment.Center))
             open != null -> MoviePage(
                 movie = open,
                 onBack = { onChange(page.copy(movie = null, label = "Movies")) },
                 onEdit = { editing = open },
-                onPlay = { section, file -> onPlay("movie:" + open.folder.path + "|" + section.title, file.file.path) },
+                onPlay = { section, file -> onPlay("movie:" + section.folder.path + "|" + section.title, file.file.path) },
             )
             page.movie != null -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("This film isn't in Movies/Shows any more.")
                 TextButton(onClick = { onChange(page.copy(movie = null, label = "Movies")) }) { Text("Back to the films") }
             }
             list.isEmpty() -> Column(
-                Modifier.align(Alignment.Center).padding(24.dp),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text("No films yet", style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -366,9 +384,9 @@ internal fun MoviesContent(
                     refresh++
                 }) { Text("Create the Shows folder") }
             }
-            else -> LazyColumn(Modifier.fillMaxSize()) {
+            else -> LazyColumn(Modifier.fillMaxSize(), state = rememberKeptListState("movies:list")) {
                 items(list, key = { it.folder.path }) { movie ->
-                    MovieCard(movie) { onChange(page.copy(movie = movie.folder.path, label = movie.title + (movie.season?.let { " S$it" } ?: ""))) }
+                    MovieCard(movie) { onChange(page.copy(movie = movie.folder.path, label = movie.title)) }
                 }
             }
         }
@@ -441,16 +459,21 @@ private fun MoviePage(movie: Movie, onBack: () -> Unit, onEdit: () -> Unit, onPl
                 }
             }
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(movie.sections, key = { it.title }) { section ->
+        LazyColumn(
+            Modifier.weight(1f),
+            state = rememberKeptListState("movies:page:${movie.folder.path}"),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            items(movie.sections, key = { it.folder.path + "|" + it.title }) { section ->
                 Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
                     Text(
-                        text = section.title,
+                        text = DurationStore.total(section.files)?.let { "${section.heading} · ${lengthText(it)}" } ?: section.heading,
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     )
                     // The numbers of the section as pills in one horizontal strip.
                     LazyRow(
+                        state = rememberKeptListState("movies:strip:${section.folder.path}:${section.title}"),
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -516,22 +539,29 @@ private fun applyMovieEdit(context: Context, movie: Movie, newTitle: String, new
     require(clean.isNotEmpty()) { "The title can't be empty" }
     require('/' !in clean && '\\' !in clean && clean != "." && clean != "..") { "The title can't contain a slash" }
 
-    var folder = movie.folder
+    var folders = movie.folders
     if (clean != movie.baseTitle) {
-        val renames = (listOf(movie.folder) + movie.extraFolders).map { old ->
+        val renames = movie.folders.map { old ->
             old to File(old.parentFile, clean + old.name.substring(minOf(movie.baseTitle.length, old.name.length)))
         }
-        for ((_, target) in renames) require(!target.exists()) { "A folder named \"${target.name}\" already exists" }
-        for ((old, target) in renames) {
-            check(old.renameTo(target)) { "The folder couldn't be renamed" }
-            PlaylistStore.get(context, "video").replacePrefix(old.path + "/", target.path + "/")
-            WatchStore.replacePrefix(context, old.path + "/", target.path + "/")
+        for ((source, target) in renames) {
+            require(!target.exists() || source.path.equals(target.path, ignoreCase = true)) {
+                "A folder named \"${target.name}\" already exists"
+            }
         }
-        folder = renames.first().second
+        for ((source, target) in renames) {
+            check(source.renameTo(target)) { "The folder couldn't be renamed" }
+            PlaylistStore.get(context, "video").replacePrefix(source.path + "/", target.path + "/")
+            WatchStore.replacePrefix(context, source.path + "/", target.path + "/")
+        }
+        folders = renames.map { it.second }
     }
+    // The description and picture now live under the first season only.
+    val folder = folders[movie.folders.indexOf(movie.folder)]
 
     val meta = MovieStore.load(context).toMutableMap()
-    val old = meta.remove(movie.folder.path)
+    val saved = movie.seasonFolders.mapNotNull { meta.remove(it.path) }
+    val old = saved.firstOrNull { it.poster != null } ?: saved.firstOrNull()
     var posterName = old?.poster
     if (posterUri != null) {
         val name = UUID.randomUUID().toString() + ".jpg"
@@ -598,7 +628,7 @@ private fun MovieEditDialog(movie: Movie, onDismiss: () -> Unit, onSaved: (File)
                     value = title,
                     onValueChange = { title = it },
                     label = { Text("Title (renames the folder)") },
-                    supportingText = { Text("Tags like [SEASON 1] in the folder name are kept.") },
+                    supportingText = { Text("Renames every season's folder. Tags like [SEASON 1] are kept.") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )

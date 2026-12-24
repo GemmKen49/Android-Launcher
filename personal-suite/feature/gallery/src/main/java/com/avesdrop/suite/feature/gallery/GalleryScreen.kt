@@ -31,6 +31,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
+import com.avesdrop.suite.core.design.PullToReload
+import com.avesdrop.suite.core.design.EmptyMessage
+import com.avesdrop.suite.core.media.rescanFolders
+import android.os.Environment
 
 private enum class GalleryPage(val label: String, @DrawableRes val icon: Int) {
     Search("Search", R.drawable.ic_nav_search),
@@ -239,10 +243,16 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
             },
         ) { padding ->
             Column(Modifier.padding(padding).fillMaxSize()) {
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                PullToReload(
+                    onReload = {
+                        rescanFolders(context, Environment.DIRECTORY_DCIM, Environment.DIRECTORY_PICTURES, Environment.DIRECTORY_DOWNLOADS)
+                        reloadTick++
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
                     when {
                         media == null -> Text("Loading…", Modifier.align(Alignment.Center))
-                        all.isEmpty() -> Text("No images found", Modifier.align(Alignment.Center))
+                        all.isEmpty() -> EmptyMessage("No images found")
                         page == GalleryPage.Search ->
                             GallerySearchPage(
                                 all = all,
@@ -267,6 +277,7 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
                                         columns = columns,
                                         dynamic = false,
                                         onOpen = { startEditing(all[it]) },
+                                        scrollKey = "gallery:editor",
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -294,6 +305,7 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
                                 columns = columns,
                                 dynamic = dynamic,
                                 onOpen = { viewer = ViewerRequest(all, it) },
+                                scrollKey = "gallery:photos",
                                 selection = selection,
                                 onSelect = { toggle(it) },
                                 onSelectDay = { toggleDay(it) },
@@ -314,6 +326,7 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
                                 columns = columns,
                                 dynamic = false, // the ratio layout is for the Photos timeline only
                                 onOpen = { viewer = ViewerRequest(openAlbum.items, it) },
+                                scrollKey = "gallery:album:${openAlbum.id}",
                                 modifier = Modifier.weight(1f),
                                 selection = selection,
                                 onSelect = { toggle(it) },

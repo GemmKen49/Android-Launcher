@@ -40,6 +40,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.Charset
 import java.util.zip.ZipFile
+import com.avesdrop.suite.core.design.rememberKeptListState
 
 /** Browses a .zip like a folder tree and extracts all of it or the selected entries. Opens inside the Files task. */
 class ArchiveActivity : ComponentActivity() {
@@ -173,7 +174,7 @@ private fun ArchiveScreen(file: File, onClose: () -> Unit) {
                     if (rows.isEmpty()) {
                         Text("Empty folder", Modifier.align(Alignment.Center))
                     } else {
-                        LazyColumn(Modifier.fillMaxSize()) {
+                        LazyColumn(Modifier.fillMaxSize(), state = rememberKeptListState("files:archive:${file.path}:$folder")) {
                             items(rows, key = { it.path }) { row ->
                                 val selected = row.path in selection
                                 Row(

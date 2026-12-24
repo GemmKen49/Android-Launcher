@@ -7,7 +7,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -26,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.avesdrop.suite.core.design.rememberKeptScrollState
 
 /** Simple plain-text editor opened from the File Manager. Not a code editor: just edit and save. */
 class TextEditorActivity : ComponentActivity() {
@@ -109,7 +109,7 @@ private fun TextEditorScreen(file: File, onClose: () -> Unit) {
                 original == null -> Text("Loading…", Modifier.padding(24.dp))
                 else -> BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     val viewport = maxHeight
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberKeptScrollState("files:text:${file.path}"))) {
                         BasicTextField(
                             value = text,
                             onValueChange = { text = it },

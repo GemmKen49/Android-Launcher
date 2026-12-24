@@ -34,6 +34,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import com.avesdrop.suite.core.R as CoreR
 import com.avesdrop.suite.core.design.IconAction
+import com.avesdrop.suite.core.design.PullToReload
+import com.avesdrop.suite.core.media.rescanFolders
+import android.os.Environment
 
 private val MusicColors = darkColorScheme(
     primary = Color(0xFFA9A9F5),
@@ -168,7 +171,8 @@ private fun MusicShell(
     val context = LocalContext.current
     val controller = rememberMusicController()
     val snapshot = rememberSnapshot(controller)
-    val songs by produceState<List<Song>?>(null, resumeTick) { value = withContext(Dispatchers.IO) { loadSongs(context) } }
+    var reloadTick by remember { mutableIntStateOf(0) }
+    val songs by produceState<List<Song>?>(null, resumeTick, reloadTick) { value = withContext(Dispatchers.IO) { loadSongs(context) } }
     val byPath = remember(songs) { songs.orEmpty().associateBy { it.path } }
     val store = remember { PlaylistStore.get(context, "music") }
     var nav by rememberSaveable { mutableStateOf(MusicNav.Songs) }
@@ -244,13 +248,22 @@ private fun MusicShell(
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when (nav) {
-                    MusicNav.Songs -> SongsPage(songs, store, controller, currentPath, active = !nowPlaying) { name, items ->
-                        playAll(name, items, 0)
+                    MusicNav.Songs -> PullToReload(
+                        onReload = {
+                            rescanFolders(context, Environment.DIRECTORY_MUSIC)
+                            reloadTick++
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        SongsPage(songs, store, controller, currentPath, active = !nowPlaying) { name, items ->
+                            playAll(name, items, 0)
+                        }
                     }
                     MusicNav.Queue -> QueuePage(controller, snapshot, store)
                     MusicNav.Editor -> AudioEditorPage(songs)
                     MusicNav.Playlists -> PlaylistsPage(
                         store = store,
+                        scrollKey = "music",
                         openId = openPlaylist,
                         onOpenChange = { openPlaylist = it },
                         onPlay = { playlist, index -> playPlaylist(playlist, index) },

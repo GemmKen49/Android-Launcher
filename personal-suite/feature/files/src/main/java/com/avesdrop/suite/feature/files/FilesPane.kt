@@ -42,6 +42,9 @@ import java.io.File
 import java.nio.file.Files
 import java.text.DateFormat
 import java.util.Date
+import com.avesdrop.suite.core.design.PullToReload
+import com.avesdrop.suite.core.design.EmptyMessage
+import com.avesdrop.suite.core.design.rememberKeptListState
 
 private sealed interface PaneDialog {
     data class Rename(val file: File) : PaneDialog
@@ -99,9 +102,11 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
         }
     }
 
-    val listing by produceState<Listing>(Listing.Loading, currentPath, filesPrefs, changeTick) {
-        value = withContext(Dispatchers.IO) { readDirectory(File(currentPath), filesPrefs) }
+    // The listing carries its folder, so the old folder's rows are never shown (or scrolled) as the new one's.
+    val read by produceState<Pair<String, Listing>>(currentPath to Listing.Loading, currentPath, filesPrefs, changeTick) {
+        value = currentPath to withContext(Dispatchers.IO) { readDirectory(File(currentPath), filesPrefs) }
     }
+    val listing = read.second.takeIf { read.first == currentPath } ?: Listing.Loading
     val entries = (listing as? Listing.Loaded)?.entries.orEmpty()
     val selectedFiles = entries.filter { it.path in selection }.map { it.file }
 
@@ -249,7 +254,7 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
             )
         }
 
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        PullToReload(onReload = { FileOps.changes.value++ }, modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (searchOpen && query.isNotBlank()) {
                 val found = results
                 when {
@@ -282,9 +287,9 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
                 Listing.Unreadable -> Text("Can't read this folder", Modifier.align(Alignment.Center))
                 is Listing.Loaded ->
                     if (state.entries.isEmpty()) {
-                        Text("Empty folder", Modifier.align(Alignment.Center))
+                        EmptyMessage("Empty folder")
                     } else {
-                        LazyColumn(Modifier.fillMaxSize()) {
+                        LazyColumn(Modifier.fillMaxSize(), state = rememberKeptListState("files:dir:$currentPath")) {
                             items(state.entries, key = { it.path }) { entry ->
                                 FileRow(
                                     entry = entry,

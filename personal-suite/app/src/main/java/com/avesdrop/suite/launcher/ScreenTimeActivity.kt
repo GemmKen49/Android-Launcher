@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Date
+import com.avesdrop.suite.core.design.rememberKeptListState
 
 /** Every app used today with its total time and the time of each session. Refreshes only while on screen. */
 class ScreenTimeActivity : ComponentActivity() {
@@ -73,6 +74,7 @@ private fun ScreenTimeScreen(active: Boolean) {
 
     Scaffold { padding ->
         LazyColumn(
+            state = rememberKeptListState("launcher:screentime"),
             modifier = Modifier.padding(padding),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

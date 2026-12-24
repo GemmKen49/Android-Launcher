@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import com.avesdrop.suite.core.design.rememberKeptListState
 
 /** What a tab remembers: the PDF it shows (null = the "open a PDF" page) and the page it was on. */
 internal data class DocTab(val path: String?, val page: Int) {
@@ -159,7 +160,7 @@ private fun PdfPicker(onPick: (String) -> Unit) {
             list.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No PDFs found") }
             else -> {
                 val shown = remember(list, filter) { list.filter { it.name.contains(filter, ignoreCase = true) } }
-                LazyColumn(Modifier.fillMaxSize()) {
+                LazyColumn(Modifier.fillMaxSize(), state = rememberKeptListState(if (filter.isEmpty()) "documents:list" else null)) {
                     items(shown, key = { it.path }) { pdf ->
                         Column(
                             Modifier.fillMaxWidth().clickable { onPick(pdf.path) }.padding(horizontal = 16.dp, vertical = 10.dp),

@@ -21,6 +21,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import com.avesdrop.suite.core.design.PullToReload
+import com.avesdrop.suite.core.design.EmptyMessage
+import com.avesdrop.suite.core.design.rememberKeptListState
 
 private sealed interface TrashConfirm {
     data class Delete(val items: List<TrashItem>) : TrashConfirm
@@ -68,11 +71,11 @@ internal fun TrashPage(roots: List<StorageRoot>, modifier: Modifier = Modifier) 
             ) { Text("Empty trashcan") }
         }
 
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        PullToReload(onReload = { FileOps.changes.value++ }, modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (trashItems.isEmpty()) {
-                Text("Trashcan is empty", Modifier.align(Alignment.Center))
+                EmptyMessage("Trashcan is empty")
             } else {
-                LazyColumn(Modifier.fillMaxSize()) {
+                LazyColumn(Modifier.fillMaxSize(), state = rememberKeptListState("files:trash")) {
                     items(trashItems, key = { it.id }) { item ->
                         TrashRow(
                             item = item,

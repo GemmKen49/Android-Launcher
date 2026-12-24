@@ -36,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.avesdrop.suite.core.design.rememberKeptListState
 
 private const val TOP_APPS = 10
 private const val REFRESH_MS = 5_000L
@@ -117,6 +118,7 @@ fun StatsPage(displayed: Boolean, pager: PagerController, onShowMore: () -> Unit
             .pageSwipe(pager),
     ) {
         LazyColumn(
+            state = rememberKeptListState("launcher:stats"),
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.systemBars),

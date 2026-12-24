@@ -29,6 +29,7 @@ import java.io.File
 import java.util.Locale
 import com.avesdrop.suite.core.R as CoreR
 import com.avesdrop.suite.core.design.IconAction
+import com.avesdrop.suite.core.design.rememberKeptListState
 
 private fun preciseLabel(ms: Long): String {
     val total = ms.coerceAtLeast(0)
@@ -72,7 +73,7 @@ private fun SongPicker(songs: List<Song>?, onPick: (Song) -> Unit) {
         when {
             songs == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             songs.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No songs found") }
-            else -> LazyColumn(Modifier.fillMaxSize()) {
+            else -> LazyColumn(Modifier.fillMaxSize(), state = rememberKeptListState("music:editor")) {
                 items(songs, key = { it.id }) { song ->
                     Column(Modifier.fillMaxWidth().clickable { onPick(song) }.padding(horizontal = 16.dp, vertical = 10.dp)) {
                         Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)

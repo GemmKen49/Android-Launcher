@@ -38,6 +38,8 @@ import java.util.Locale
 import com.avesdrop.suite.core.R as CoreR
 import com.avesdrop.suite.core.design.IconAction
 import com.avesdrop.suite.core.media.PropertiesScreen
+import com.avesdrop.suite.core.design.rememberKeptListState
+import com.avesdrop.suite.core.design.EmptyMessage
 
 /** One song from MediaStore. */
 internal data class Song(
@@ -248,8 +250,8 @@ internal fun SongsPage(
         }
         when {
             songs == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("Loading…") }
-            songs.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("No music found") }
-            showingGroups -> LazyColumn(Modifier.weight(1f)) {
+            songs.isEmpty() -> EmptyMessage("No music found", Modifier.weight(1f))
+            showingGroups -> LazyColumn(Modifier.weight(1f), state = rememberKeptListState("music:groups:$view")) {
                 itemsIndexed(groups, key = { _, entry -> entry.first }) { _, entry ->
                     Column(Modifier.fillMaxWidth().clickable { group = entry.first }.padding(horizontal = 16.dp, vertical = 12.dp)) {
                         val first = entry.second.first()
@@ -264,7 +266,10 @@ internal fun SongsPage(
                 }
             }
             shown.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("No matches") }
-            else -> LazyColumn(Modifier.weight(1f)) {
+            else -> LazyColumn(
+                Modifier.weight(1f),
+                state = rememberKeptListState(if (terms.isEmpty()) "music:songs:$view:${group.orEmpty()}" else null),
+            ) {
                 itemsIndexed(shown, key = { _, song -> song.id }) { _, song ->
                     var menu by remember { mutableStateOf(false) }
                     SongLine(

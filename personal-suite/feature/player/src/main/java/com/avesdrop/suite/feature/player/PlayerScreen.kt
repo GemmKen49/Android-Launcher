@@ -31,6 +31,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import com.avesdrop.suite.core.design.PullToReload
+import com.avesdrop.suite.core.design.EmptyMessage
+import com.avesdrop.suite.core.design.rememberKeptListState
+import com.avesdrop.suite.core.media.rescanFolders
+import android.os.Environment
+import androidx.compose.runtime.mutableIntStateOf
 
 private enum class PlayerNav(val label: String, @DrawableRes val icon: Int) {
     Videos("Videos", R.drawable.ic_nav_videos),
@@ -161,7 +167,8 @@ private fun LibraryContent(
     }
     val context = LocalContext.current
     val store = remember { PlaylistStore.get(context, "video") }
-    val videos by produceState<List<VideoItem>?>(null) { value = withContext(Dispatchers.IO) { loadVideos(context) } }
+    var reloadTick by remember { mutableIntStateOf(0) }
+    val videos by produceState<List<VideoItem>?>(null, reloadTick) { value = withContext(Dispatchers.IO) { loadVideos(context) } }
     val folders = remember(videos) { videos?.let { groupByFolder(it) } }
     var addTo by remember { mutableStateOf<List<String>?>(null) }
     var properties by remember { mutableStateOf<List<File>?>(null) }
@@ -184,41 +191,51 @@ private fun LibraryContent(
             )
         }
 
-        when {
-            page.view == "playlists" -> PlaylistsPage(
-                store = store,
-                openId = page.playlist,
-                onOpenChange = { id ->
-                    onChange(page.copy(playlist = id, label = id?.let { store.get(it)?.name } ?: "Videos"))
-                },
-                onPlay = { playlist, index -> onPlay("playlist:" + playlist.id, playlist.items[index]) },
-                itemRow = { path -> PlaylistVideoRow(path, videos.orEmpty()) },
-                modifier = Modifier.weight(1f),
-            )
-            folders == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("Loading…") }
-            folders.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("No videos found") }
-            page.folder == null -> LazyColumn(Modifier.weight(1f)) {
-                items(folders, key = { it.id }) { folder ->
-                    FolderRow(folder) { onChange(page.copy(folder = folder.id, label = folder.name)) }
-                }
-            }
-            else -> {
-                val folder = folders.firstOrNull { it.id == page.folder }
-                if (folder == null) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("This folder is empty now") }
-                } else {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { onChange(page.copy(folder = null, label = "Videos")) }) { Text("‹ Folders") }
-                        Text(folder.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
+        PullToReload(
+            onReload = {
+                rescanFolders(context, Environment.DIRECTORY_MOVIES, Environment.DIRECTORY_DCIM, Environment.DIRECTORY_DOWNLOADS)
+                reloadTick++
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                when {
+                    page.view == "playlists" -> PlaylistsPage(
+                        store = store,
+                        openId = page.playlist,
+                        onOpenChange = { id ->
+                            onChange(page.copy(playlist = id, label = id?.let { store.get(it)?.name } ?: "Videos"))
+                        },
+                        onPlay = { playlist, index -> onPlay("playlist:" + playlist.id, playlist.items[index]) },
+                        itemRow = { path -> PlaylistVideoRow(path, videos.orEmpty()) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    folders == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("Loading…") }
+                    folders.isEmpty() -> EmptyMessage("No videos found", Modifier.weight(1f))
+                    page.folder == null -> LazyColumn(Modifier.weight(1f), state = rememberKeptListState("video:folders")) {
+                        items(folders, key = { it.id }) { folder ->
+                            FolderRow(folder) { onChange(page.copy(folder = folder.id, label = folder.name)) }
+                        }
                     }
-                    LazyColumn(Modifier.weight(1f)) {
-                        items(folder.videos, key = { it.id }) { video ->
-                            VideoRow(
-                                video = video,
-                                onClick = { onPlay("folder:" + folder.id, video.path) },
-                                onAddToPlaylist = { addTo = listOf(video.path) },
-                                onProperties = { properties = listOf(File(video.path)) },
-                            )
+                    else -> {
+                        val folder = folders.firstOrNull { it.id == page.folder }
+                        if (folder == null) {
+                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("This folder is empty now") }
+                        } else {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { onChange(page.copy(folder = null, label = "Videos")) }) { Text("‹ Folders") }
+                                Text(folder.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
+                            }
+                            LazyColumn(Modifier.weight(1f), state = rememberKeptListState("video:folder:${folder.id}")) {
+                                items(folder.videos, key = { it.id }) { video ->
+                                    VideoRow(
+                                        video = video,
+                                        onClick = { onPlay("folder:" + folder.id, video.path) },
+                                        onAddToPlaylist = { addTo = listOf(video.path) },
+                                        onProperties = { properties = listOf(File(video.path)) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
