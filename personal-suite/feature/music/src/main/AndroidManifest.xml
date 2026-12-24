@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Background playback: a foreground service of type mediaPlayback, with its notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+        <!-- Own task: unique affinity. Launched with an explicit intent + FLAG_ACTIVITY_NEW_TASK.
+             singleTop: a song sent from another app (a double tap in Files) arrives in onNewIntent. -->
+        <activity android:screenOrientation="portrait"
+            android:name=".MusicActivity"
+            android:exported="false"
+            android:icon="@drawable/ic_music"
+            android:label="@string/feature_music_label"
+            android:launchMode="singleTop"
+            android:taskAffinity="com.personal.suite.music"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode" />
+
+        <!-- Owns the player and the media session, so music keeps playing when the window is closed.
+             Exported so the system (notification, lock screen, headset buttons) can connect to the session. -->
+        <service
+            android:name=".MusicService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+    </application>
+
+</manifest>

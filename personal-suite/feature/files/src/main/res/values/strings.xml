@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="feature_files_label">Files</string>
+    <string name="text_editor_label">Text editor</string>
+    <string name="archive_label">Archive</string>
+</resources>

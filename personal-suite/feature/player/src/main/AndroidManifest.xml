@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Own task: unique affinity. Launched with an explicit intent + FLAG_ACTIVITY_NEW_TASK.
+             Handles rotation itself, so playback doesn't restart. -->
+        <activity android:screenOrientation="portrait"
+            android:name=".PlayerActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:icon="@drawable/ic_player"
+            android:label="@string/feature_player_label"
+            android:taskAffinity="com.personal.suite.player"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode" />
+    </application>
+
+</manifest>

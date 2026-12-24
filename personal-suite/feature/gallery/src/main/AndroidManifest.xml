@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Own task: unique affinity. Launched with an explicit intent + FLAG_ACTIVITY_NEW_TASK. -->
+        <activity android:screenOrientation="portrait" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
+            android:name=".GalleryActivity"
+            android:exported="false"
+            android:icon="@drawable/ic_gallery"
+            android:label="@string/feature_gallery_label"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.personal.suite.gallery" />
+    </application>
+
+</manifest>
