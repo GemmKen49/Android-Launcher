@@ -25,39 +25,32 @@ internal fun isAudioPath(path: String): Boolean =
 /** Formats the preview and the export can both show. */
 private val PICTURE_FORMATS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp")
 
-/** Picks one video, picture or song to put on the timeline. */
+/** Picks one video, picture or song. With [lane] set, only songs are offered, for that extra track. */
 @Composable
 internal fun MediaPickerDialog(
     kind: ClipKind,
-    allowed: (ClipKind) -> Boolean,
+    lane: Lane?,
     onKind: (ClipKind) -> Unit,
     onPick: (Clip) -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add to timeline") },
+        title = { Text(if (lane == null) "Add to timeline" else "Add ${lane.name.lowercase()}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ClipKind.entries.forEach { option ->
-                        FilterChip(
-                            selected = kind == option,
-                            onClick = { onKind(option) },
-                            enabled = allowed(option),
-                            label = { Text(option.name) },
-                        )
+                if (lane == null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ClipKind.entries.forEach { option ->
+                            FilterChip(selected = kind == option, onClick = { onKind(option) }, label = { Text(option.name) })
+                        }
                     }
                 }
-                if (ClipKind.entries.any { !allowed(it) }) {
-                    Text("Music under video isn't available yet.", style = MaterialTheme.typography.bodySmall)
-                }
                 Box(Modifier.fillMaxWidth().height(380.dp)) {
-                    when {
-                        !allowed(kind) -> Unit
-                        kind == ClipKind.Video -> VideoList(onPick)
-                        kind == ClipKind.Image -> ImageGrid(onPick)
-                        else -> AudioList(onPick)
+                    when (kind) {
+                        ClipKind.Video -> VideoList(onPick)
+                        ClipKind.Image -> ImageGrid(onPick)
+                        ClipKind.Audio -> AudioList(onPick)
                     }
                 }
             }

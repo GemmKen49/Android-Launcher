@@ -39,7 +39,7 @@ internal data class Located(val index: Int, val clipStartMs: Long, val offsetMs:
 /** A timeline of nothing but sound is saved as audio; anything with a picture is saved as a video. */
 internal val List<Clip>.isAudioOnly: Boolean get() = isNotEmpty() && all { it.kind == ClipKind.Audio }
 
-/** Sound and pictures can't share the one track yet. */
+/** The main track holds either sound or pictures; sound under pictures goes on the Music or Voice track. */
 internal fun List<Clip>.accepts(kind: ClipKind): Boolean = isEmpty() || (kind == ClipKind.Audio) == isAudioOnly
 
 /** A trim or cut of one audio file, which can be saved without re-encoding the sound. */
