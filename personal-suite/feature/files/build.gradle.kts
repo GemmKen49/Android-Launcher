@@ -32,4 +32,10 @@ kotlin {
 
 dependencies {
     implementation(project(":core"))
+
+    // Archives: 7z and TAR kinds (xz is needed by commons-compress for both), encrypted ZIP, and reading RAR.
+    implementation(libs.commons.compress)
+    implementation(libs.xz)
+    implementation(libs.zip4j)
+    implementation(libs.junrar)
 }

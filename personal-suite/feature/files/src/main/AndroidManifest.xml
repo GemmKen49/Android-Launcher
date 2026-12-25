@@ -24,7 +24,7 @@
             android:taskAffinity="com.avesdrop.suite.files"
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- Zip browser and extractor, in the same task as the File Manager. -->
+        <!-- Archive browser and extractor, in the same task as the File Manager. -->
         <activity android:screenOrientation="portrait"
             android:name=".ArchiveActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"

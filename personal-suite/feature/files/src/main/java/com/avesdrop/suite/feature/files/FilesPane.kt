@@ -55,6 +55,8 @@ private sealed interface PaneDialog {
     data class Properties(val entry: FileEntry) : PaneDialog
     data class Details(val file: File) : PaneDialog
     data class Compare(val files: List<File>) : PaneDialog
+    data class Archive(val files: List<File>) : PaneDialog
+    data class Encrypt(val file: File) : PaneDialog
 }
 
 private class LastTap {
@@ -346,23 +348,25 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
                     .background(MaterialTheme.colorScheme.surfaceContainer)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("${selection.size}", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleMedium)
-                IconAction(CoreR.drawable.ic_s_select_all, "Select all") { selection = entries.map { it.path }.toSet() }
-                IconAction(CoreR.drawable.ic_s_copy, "Copy") {
+                IconAction(CoreR.drawable.ic_s_select_all, "Select all", Modifier.weight(1f)) { selection = entries.map { it.path }.toSet() }
+                IconAction(CoreR.drawable.ic_s_copy, "Copy", Modifier.weight(1f)) {
                     FileOps.clipboard.value = Clipboard(selectedFiles, cut = false)
                     selection = emptySet()
                 }
-                IconAction(CoreR.drawable.ic_s_cut, "Cut") {
+                IconAction(CoreR.drawable.ic_s_cut, "Cut", Modifier.weight(1f)) {
                     FileOps.clipboard.value = Clipboard(selectedFiles, cut = true)
                     selection = emptySet()
                 }
-                IconAction(CoreR.drawable.ic_s_delete, "Move to trash") {
+                IconAction(CoreR.drawable.ic_s_delete, "Move to trash", Modifier.weight(1f)) {
                     FileOps.trash(context, selectedFiles, roots)
                     selection = emptySet()
                 }
-                Box {
+                IconAction(CoreR.drawable.ic_s_archive, "Archive", Modifier.weight(1f)) {
+                    if (selectedFiles.isNotEmpty()) dialog = PaneDialog.Archive(selectedFiles)
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     IconAction(CoreR.drawable.ic_s_more_vert, "More") { moreOpen = true }
                     DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                         if (selectedFiles.size == 1) {
@@ -383,6 +387,15 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
                                 )
                             }
                         }
+                        if (selectedFiles.size == 1 && isArchive(selectedFiles.first())) {
+                            DropdownMenuItem(
+                                text = { Text("Add or remove password") },
+                                onClick = {
+                                    moreOpen = false
+                                    dialog = PaneDialog.Encrypt(selectedFiles.first())
+                                },
+                            )
+                        }
                         if (selectedFiles.size == 2 && selectedFiles.all { it.isFile }) {
                             DropdownMenuItem(
                                 text = { Text("Compare properties") },
@@ -401,7 +414,7 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
                         )
                     }
                 }
-                IconAction(CoreR.drawable.ic_s_close, "Clear selection") { selection = emptySet() }
+                IconAction(CoreR.drawable.ic_s_close, "Clear selection", Modifier.weight(1f)) { selection = emptySet() }
             }
         }
     }
@@ -444,6 +457,23 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
         is PaneDialog.Properties -> PropertiesDialog(entry = d.entry, onDismiss = { dialog = null })
         is PaneDialog.Details -> DetailsDialog(file = d.file, onDismiss = { dialog = null })
         is PaneDialog.Compare -> PropertiesScreen(files = d.files, onClose = { dialog = null })
+        is PaneDialog.Archive -> CreateArchiveDialog(
+            sources = d.files,
+            folder = current,
+            onDone = {
+                selection = emptySet()
+                dialog = null
+            },
+            onDismiss = { dialog = null },
+        )
+        is PaneDialog.Encrypt -> EncryptArchiveDialog(
+            file = d.file,
+            onDone = {
+                selection = emptySet()
+                dialog = null
+            },
+            onDismiss = { dialog = null },
+        )
     }
 }
 

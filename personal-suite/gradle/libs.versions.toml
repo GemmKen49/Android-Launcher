@@ -6,6 +6,10 @@ activityCompose = "1.10.1"
 datastore = "1.1.7"
 media3 = "1.8.0"
 pdfium = "2.0.0"
+commonsCompress = "1.28.0"
+xz = "1.10"
+zip4j = "2.11.5"
+junrar = "8.1.2"
 
 [libraries]
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
@@ -19,6 +23,10 @@ androidx-media3-effect = { group = "androidx.media3", name = "media3-effect", ve
 androidx-media3-session = { group = "androidx.media3", name = "media3-session", version.ref = "media3" }
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 pdfiumandroid = { group = "io.legere", name = "pdfiumandroid", version.ref = "pdfium" }
+commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
+xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
+zip4j = { group = "net.lingala.zip4j", name = "zip4j", version.ref = "zip4j" }
+junrar = { group = "com.github.junrar", name = "junrar", version.ref = "junrar" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

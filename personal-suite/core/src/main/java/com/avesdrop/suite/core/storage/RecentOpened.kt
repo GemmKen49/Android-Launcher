@@ -16,6 +16,7 @@ object RecentOpened {
     @Synchronized
     fun record(context: Context, path: String) {
         if (path.isEmpty() || '\n' in path) return
+        if (path.startsWith(context.cacheDir.path)) return // temporary copies, e.g. from inside an archive
         val paths = listOf(path) + saved(context).filter { it != path }
         prefs(context).edit().putString(KEY, paths.take(LIMIT).joinToString("\n")).apply()
     }

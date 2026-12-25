@@ -126,6 +126,8 @@ private fun FilesShell(onAllTabsClosed: () -> Unit, openRequest: String?, onOpen
         }
     }
 
+    ArchiveProgressDialog()
+
     busy?.let { label ->
         AlertDialog(
             onDismissRequest = {},

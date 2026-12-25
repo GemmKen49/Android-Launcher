@@ -128,7 +128,7 @@ internal fun isVideoFile(file: File): Boolean = mimeTypeOf(file)?.startsWith("vi
 internal fun isAudioFile(file: File): Boolean = mimeTypeOf(file)?.startsWith("audio/") == true
 
 /**
- * Default open: images in the Gallery, videos in the Media Player, songs in Music, PDFs in Documents, zips in the archive browser and text in
+ * Default open: images in the Gallery, videos in the Media Player, songs in Music, PDFs in Documents, archives in the archive browser and text in
  * the built-in editor (both inside the Files task),
  * everything else in the app that handles it.
  */
@@ -139,7 +139,7 @@ fun Context.openForView(file: File) {
         isVideoFile(file) && launchAppWithPath("player", file.path) -> Unit
         isAudioFile(file) && launchAppWithPath("music", file.path) -> Unit
         isPdfFile(file) && launchAppWithPath("documents", file.path) -> Unit
-        isZipFile(file) -> openArchive(file)
+        isArchive(file) -> openArchive(file)
         isEditableText(file) ->
             startActivity(Intent(this, TextEditorActivity::class.java).putExtra(TextEditorActivity.EXTRA_PATH, file.path))
         else -> openFile(file)

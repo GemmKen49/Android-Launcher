@@ -43,6 +43,13 @@ android {
         }
     }
 
+    // The archive libraries each ship these, which would otherwise clash when the APK is put together.
+    packaging {
+        resources {
+            excludes += setOf("META-INF/versions/**", "META-INF/DEPENDENCIES")
+        }
+    }
+
     buildFeatures {
         compose = true
     }
