@@ -54,7 +54,6 @@ private enum class MusicNav(val label: String, @DrawableRes val icon: Int) {
     Songs("Songs", R.drawable.ic_nav_songs),
     Queue("Queue", R.drawable.ic_nav_queue),
     Playlists("Playlists", R.drawable.ic_nav_playlists),
-    Editor("Editor", R.drawable.ic_nav_editor),
 }
 
 /** What the UI needs to know about the player, refreshed whenever the player reports a change. */
@@ -260,7 +259,6 @@ private fun MusicShell(
                         }
                     }
                     MusicNav.Queue -> QueuePage(controller, snapshot, store)
-                    MusicNav.Editor -> AudioEditorPage(songs)
                     MusicNav.Playlists -> PlaylistsPage(
                         store = store,
                         scrollKey = "music",

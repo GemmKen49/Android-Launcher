@@ -1,4 +1,4 @@
-package com.avesdrop.suite.feature.gallery
+package com.avesdrop.suite.feature.workspace
 
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -334,23 +334,24 @@ private val PALETTE = listOf(0xFFFF3B30, 0xFFFFCC00, 0xFF34C759, 0xFF0A84FF, 0xF
  */
 @Composable
 internal fun EditorScreen(
-    item: MediaItem,
+    path: String,
     recipe: EditRecipe,
     onRecipe: (EditRecipe) -> Unit,
     onSaved: (CropOutput) -> Unit,
     onDiscard: () -> Unit,
     onLibraryChanged: () -> Unit,
+    onBusy: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var loadFailed by remember(item.path) { mutableStateOf(false) }
-    val preview by produceState<CropPreview?>(null, item.path) {
-        value = withContext(Dispatchers.IO) { decodePreview(item.path, 3072) }
+    var loadFailed by remember(path) { mutableStateOf(false) }
+    val preview by produceState<CropPreview?>(null, path) {
+        value = withContext(Dispatchers.IO) { decodePreview(path, 3072) }
         if (value == null) loadFailed = true
     }
     Box(modifier.fillMaxSize()) {
         val loaded = preview
         when {
-            loaded != null -> EditorBody(item, loaded, recipe, onRecipe, onSaved, onDiscard, onLibraryChanged)
+            loaded != null -> EditorBody(path, loaded, recipe, onRecipe, onSaved, onDiscard, onLibraryChanged, onBusy)
             loadFailed -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("This photo can't be opened for editing.")
                 TextButton(onClick = onDiscard) { Text("Close") }
@@ -362,13 +363,14 @@ internal fun EditorScreen(
 
 @Composable
 private fun EditorBody(
-    item: MediaItem,
+    path: String,
     preview: CropPreview,
     recipe: EditRecipe,
     onRecipe: (EditRecipe) -> Unit,
     onSaved: (CropOutput) -> Unit,
     onDiscard: () -> Unit,
     onLibraryChanged: () -> Unit,
+    onBusy: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -404,6 +406,10 @@ private fun EditorBody(
     var confirmDiscard by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     val savingNow by rememberUpdatedState(saving)
+    DisposableEffect(saving) {
+        onBusy(saving)
+        onDispose { onBusy(false) } // also when the editor closes itself right after saving
+    }
     val white = ButtonDefaults.textButtonColors(contentColor = Color.White)
 
     val shown = remember(preview, recipe.turns, recipe.flip) { orient(preview.source, recipe.turns, recipe.flip).asImageBitmap() }
@@ -483,7 +489,7 @@ private fun EditorBody(
         val snapshot = latest
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                saveEdit(context, item, snapshot, preview.fullWidth, preview.fullHeight, overwrite, onLibraryChanged)
+                saveEdit(context, path, snapshot, preview.fullWidth, preview.fullHeight, overwrite, onLibraryChanged)
             }
             saving = false
             result
@@ -496,7 +502,7 @@ private fun EditorBody(
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { confirmDiscard = true }, enabled = !saving) { Text("Discard") }
             Text(
-                text = item.name,
+                text = File(path).name,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -777,7 +783,7 @@ private fun EditorBody(
         )
     }
     if (askHowToSave) {
-        val overwritable = canOverwrite(item.path)
+        val overwritable = canOverwrite(path)
         AlertDialog(
             onDismissRequest = { askHowToSave = false },
             title = { Text("Save edit") },

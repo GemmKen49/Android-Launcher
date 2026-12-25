@@ -1,4 +1,4 @@
-package com.avesdrop.suite.feature.gallery
+package com.avesdrop.suite.feature.workspace
 
 import android.content.Context
 import android.graphics.Canvas

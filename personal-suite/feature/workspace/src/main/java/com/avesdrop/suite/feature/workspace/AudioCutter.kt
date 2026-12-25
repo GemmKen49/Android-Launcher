@@ -1,4 +1,4 @@
-package com.avesdrop.suite.feature.music
+package com.avesdrop.suite.feature.workspace
 
 import android.media.MediaCodec
 import android.media.MediaExtractor

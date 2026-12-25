@@ -1,4 +1,4 @@
-package com.avesdrop.suite.feature.player
+package com.avesdrop.suite.feature.workspace
 
 import org.json.JSONArray
 import org.json.JSONObject

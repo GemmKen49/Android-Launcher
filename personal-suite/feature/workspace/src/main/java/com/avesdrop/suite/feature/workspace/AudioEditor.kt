@@ -1,4 +1,4 @@
-package com.avesdrop.suite.feature.music
+package com.avesdrop.suite.feature.workspace
 
 import android.media.MediaPlayer
 import android.media.MediaScannerConnection
@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import com.avesdrop.suite.core.media.WaveformCache
 import com.avesdrop.suite.core.R as CoreR
 import com.avesdrop.suite.core.design.IconAction
 import com.avesdrop.suite.core.design.rememberKeptListState
@@ -50,31 +51,44 @@ private fun editedCopy(base: File, extension: String): File {
 }
 
 /**
- * Music > Editor: pick a song, choose a part with the two handles, then trim (keep that part) or cut (remove it).
+ * Workspace > Audio: pick a song, choose a part with the two handles, then trim (keep that part) or cut (remove it).
  * The audio is copied, not re-encoded. Saving asks whether to make a copy or overwrite the original.
  */
 @Composable
-internal fun AudioEditorPage(songs: List<Song>?) {
+internal fun AudioEditorPage(incoming: String?, onIncomingHandled: () -> Unit, onBusy: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    val songs by produceState<List<AudioItem>?>(null) { value = withContext(Dispatchers.IO) { loadAudio(context) } }
     var pickedPath by rememberSaveable { mutableStateOf<String?>(null) }
-    val picked = songs?.firstOrNull { it.path == pickedPath }
+    // Looked up on its own when the library doesn't have the file (yet).
+    val picked by produceState<AudioItem?>(null, pickedPath, songs) {
+        val path = pickedPath
+        value = if (path == null) null else songs?.firstOrNull { it.path == path } ?: withContext(Dispatchers.IO) { readAudio(path) }
+    }
+    LaunchedEffect(incoming) {
+        if (incoming != null) {
+            pickedPath = incoming
+            onIncomingHandled()
+        }
+    }
 
-    if (picked == null) {
+    val song = picked
+    if (song == null || song.path != pickedPath) {
         SongPicker(songs) { pickedPath = it.path }
     } else {
         BackHandler { pickedPath = null }
-        AudioEditorScreen(picked, onClose = { pickedPath = null })
+        key(song.path) { AudioEditorScreen(song, onClose = { pickedPath = null }, onBusy = onBusy) }
     }
 }
 
 @Composable
-private fun SongPicker(songs: List<Song>?, onPick: (Song) -> Unit) {
+private fun SongPicker(songs: List<AudioItem>?, onPick: (AudioItem) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Text("Pick a song to edit", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(16.dp))
         when {
             songs == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             songs.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No songs found") }
-            else -> LazyColumn(Modifier.fillMaxSize(), state = rememberKeptListState("music:editor")) {
-                items(songs, key = { it.id }) { song ->
+            else -> LazyColumn(Modifier.fillMaxSize(), state = rememberKeptListState("workspace:audio")) {
+                items(songs, key = { it.path }) { song ->
                     Column(Modifier.fillMaxWidth().clickable { onPick(song) }.padding(horizontal = 16.dp, vertical = 10.dp)) {
                         Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
@@ -92,7 +106,7 @@ private fun SongPicker(songs: List<Song>?, onPick: (Song) -> Unit) {
 }
 
 @Composable
-private fun AudioEditorScreen(song: Song, onClose: () -> Unit) {
+private fun AudioEditorScreen(song: AudioItem, onClose: () -> Unit, onBusy: (Boolean) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val file = remember(song.path) { File(song.path) }
@@ -103,6 +117,10 @@ private fun AudioEditorScreen(song: Song, onClose: () -> Unit) {
     var range by remember(song.path) { mutableStateOf(0f..duration.toFloat()) }
     var keepSelection by rememberSaveable(song.path) { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
+    DisposableEffect(saving) {
+        onBusy(saving)
+        onDispose { onBusy(false) } // also when the editor closes itself right after saving
+    }
     var asking by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     var playhead by remember { mutableStateOf<Float?>(null) }

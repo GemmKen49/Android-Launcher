@@ -1,6 +1,6 @@
 @file:OptIn(UnstableApi::class)
 
-package com.avesdrop.suite.feature.player
+package com.avesdrop.suite.feature.workspace
 
 import android.net.Uri
 import androidx.media3.common.MediaItem

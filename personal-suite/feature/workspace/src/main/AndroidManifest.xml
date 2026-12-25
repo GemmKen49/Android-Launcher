@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Own task: unique affinity. singleTask, so a file sent from another app arrives through onNewIntent.
+             Handles configuration changes itself, so an export or an edit isn't interrupted. -->
+        <activity android:screenOrientation="portrait"
+            android:name=".WorkspaceActivity"
+            android:exported="false"
+            android:icon="@drawable/ic_workspace"
+            android:label="@string/feature_workspace_label"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.avesdrop.suite.workspace"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode" />
+    </application>
+
+</manifest>

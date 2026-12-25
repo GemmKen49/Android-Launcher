@@ -69,4 +69,5 @@ dependencies {
     implementation(project(":feature:player"))
     implementation(project(":feature:documents"))
     implementation(project(":feature:terminal"))
+    implementation(project(":feature:workspace"))
 }

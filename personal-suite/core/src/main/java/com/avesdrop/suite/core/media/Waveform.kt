@@ -1,4 +1,4 @@
-package com.avesdrop.suite.feature.music
+package com.avesdrop.suite.core.media
 
 import android.content.Context
 import android.media.MediaCodec
@@ -19,7 +19,7 @@ import kotlin.math.sqrt
  * The shape of a song's loudness as [BARS] values between 0 and 1, read by decoding the audio once and then kept
  * in a small cache file, so the next time it is instant.
  */
-internal object WaveformCache {
+object WaveformCache {
     const val BARS = 96
 
     private val memory = LruCache<String, FloatArray>(40)

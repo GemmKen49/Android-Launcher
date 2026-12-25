@@ -1,6 +1,6 @@
 @file:OptIn(UnstableApi::class)
 
-package com.avesdrop.suite.feature.player
+package com.avesdrop.suite.feature.workspace
 
 import android.media.MediaScannerConnection
 import android.os.Environment
@@ -57,12 +57,12 @@ private fun speedLabel(speed: Float): String =
     (if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()) + "×"
 
 /**
- * Player > Editor, phase one: a single-track timeline. The playhead stays in the middle and the timeline moves under it
+ * Workspace > Video: a single-track timeline. The playhead stays in the middle and the timeline moves under it
  * when you drag. Split, cut before/after the playhead, delete, move, speed and volume per clip, undo/redo, and export
  * to Movies/Edited (H.264 + AAC, through Media3 Transformer). The source videos are never modified.
  */
 @Composable
-internal fun VideoEditorPage() {
+internal fun VideoEditorPage(incoming: String?, onIncomingHandled: () -> Unit, onBusy: (Boolean) -> Unit) {
     val context = LocalContext.current
     val density = LocalDensity.current
 
@@ -409,6 +409,25 @@ internal fun VideoEditorPage() {
         }
     }
 
+    // A video sent from another part of the suite goes onto the end of the timeline.
+    LaunchedEffect(incoming) {
+        val path = incoming ?: return@LaunchedEffect
+        val video = withContext(Dispatchers.IO) { readVideo(path) }
+        if (video == null) {
+            toast("Couldn't read this video")
+        } else {
+            val list = decodeClips(json)
+            commit(list + Clip(System.nanoTime(), video.path, video.name, video.durationMs, 0L, video.durationMs), list.totalMs())
+        }
+        onIncomingHandled()
+    }
+
+    // While exporting, the screen must not be swapped for another one.
+    DisposableEffect(transformer != null) {
+        onBusy(transformer != null)
+        onDispose { onBusy(false) } // also when the editor closes itself right after saving
+    }
+
     if (picking) {
         val videos by produceState<List<VideoItem>?>(null) { value = withContext(Dispatchers.IO) { loadVideos(context) } }
         AlertDialog(
@@ -420,7 +439,7 @@ internal fun VideoEditorPage() {
                     list == null -> Text("Loading…")
                     list.isEmpty() -> Text("No videos found")
                     else -> LazyColumn(Modifier.height(380.dp)) {
-                        items(list, key = { it.id }) { video ->
+                        items(list, key = { it.path }) { video ->
                             Row(
                                 Modifier.fillMaxWidth().clickable { addVideo(video); picking = false }.padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -429,7 +448,7 @@ internal fun VideoEditorPage() {
                                 VideoThumb(video, Modifier.width(80.dp).height(45.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(video.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                                    Text(durationText(video.durationMs), style = MaterialTheme.typography.bodySmall)
+                                    Text(durationLabel(video.durationMs), style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }

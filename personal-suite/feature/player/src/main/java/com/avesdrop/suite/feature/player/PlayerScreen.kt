@@ -42,7 +42,6 @@ import androidx.compose.runtime.mutableIntStateOf
 private enum class PlayerNav(val label: String, @DrawableRes val icon: Int) {
     Videos("Videos", R.drawable.ic_nav_videos),
     Movies("Movies", R.drawable.ic_nav_movies),
-    Editor("Editor", R.drawable.ic_nav_editor),
 }
 
 @Composable
@@ -90,7 +89,6 @@ private fun PlayerShell(onAllTabsClosed: () -> Unit, openRequest: String?, onOpe
     val controller = when (nav) {
         PlayerNav.Videos -> videoTabs
         PlayerNav.Movies -> movieTabs
-        PlayerNav.Editor -> null
     }
     val activeTab = controller?.let { c -> c.session.tabs.firstOrNull { it.id == c.activeId } }
     val fullScreen = controller != null && !controller.isSplit && activeTab != null && decodePage(activeTab.data) is PlayingPage
@@ -117,8 +115,6 @@ private fun PlayerShell(onAllTabsClosed: () -> Unit, openRequest: String?, onOpe
                 TabbedContent(controller, Modifier.weight(1f)) { tab, focused ->
                     PlayerTabContent(tab, focused, controller)
                 }
-            } else {
-                Box(Modifier.weight(1f).fillMaxWidth()) { VideoEditorPage() }
             }
         }
     }

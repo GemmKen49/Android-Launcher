@@ -132,7 +132,7 @@ private fun Modifier.sheetSwipe(controller: SheetController, enabled: () -> Bool
 /**
  * Full-screen viewer over [items]. Swipe sideways for the next image, pinch or double-tap to zoom,
  * tap to hide the bars (and the status bar with them), swipe up for the details and metadata. The bottom bar has
- * Info, Edit (opens the photo in the Editor), Share and Rotate (turns the screen between portrait and landscape).
+ * Info, Edit (opens the photo in Workspace), Share and Rotate (turns the screen between portrait and landscape).
  */
 @Composable
 internal fun Viewer(items: List<MediaItem>, startIndex: Int, onClose: () -> Unit, onEdit: (MediaItem) -> Unit) {

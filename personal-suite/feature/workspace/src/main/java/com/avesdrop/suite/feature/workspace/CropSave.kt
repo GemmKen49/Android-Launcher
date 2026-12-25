@@ -1,4 +1,4 @@
-package com.avesdrop.suite.feature.gallery
+package com.avesdrop.suite.feature.workspace
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -77,7 +77,7 @@ private val EXIF_TAGS = listOf(
  */
 internal fun saveEdit(
     context: Context,
-    item: MediaItem,
+    path: String,
     recipe: EditRecipe,
     fullWidth: Int,
     fullHeight: Int,
@@ -87,7 +87,7 @@ internal fun saveEdit(
     val crop = recipe.crop
     val quarterTurns = recipe.turns
     val flipH = recipe.flip
-    val source = File(item.path)
+    val source = File(path)
     val folder = requireNotNull(source.parentFile) { "The image has no folder" }
     val ext = source.extension.lowercase()
     require(!overwrite || ext in OVERWRITABLE) { "This format can only be saved as a copy" }
@@ -127,7 +127,6 @@ internal fun saveEdit(
         }
         if (!overwrite) target.setLastModified(source.lastModified())
 
-        if (overwrite && item.id >= 0) ThumbCache.invalidate(item.id)
         MediaScannerConnection.scanFile(context.applicationContext, arrayOf(target.path), arrayOf(mime)) { _, _ ->
             Handler(Looper.getMainLooper()).post { onScanned() }
         }

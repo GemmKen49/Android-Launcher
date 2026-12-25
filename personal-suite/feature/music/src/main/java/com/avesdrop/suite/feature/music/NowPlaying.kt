@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.music
 
+import com.avesdrop.suite.core.media.WaveformCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background

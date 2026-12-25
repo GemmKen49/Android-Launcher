@@ -15,11 +15,12 @@ import com.avesdrop.suite.feature.documents.DocumentsApp
 import com.avesdrop.suite.feature.music.MusicApp
 import com.avesdrop.suite.feature.player.PlayerApp
 import com.avesdrop.suite.feature.terminal.TerminalApp
+import com.avesdrop.suite.feature.workspace.WorkspaceApp
 
 class SuiteApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        AppRegistry.register(listOf(FilesApp, GalleryApp, MusicApp, PlayerApp, DocumentsApp, TerminalApp))
+        AppRegistry.register(listOf(FilesApp, GalleryApp, MusicApp, PlayerApp, DocumentsApp, TerminalApp, WorkspaceApp))
 
         SearchRegistry.register(AppsProvider(this))
         SearchRegistry.register(ShortcutsProvider(this))
