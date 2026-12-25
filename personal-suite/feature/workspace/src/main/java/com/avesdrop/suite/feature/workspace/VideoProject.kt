@@ -7,9 +7,16 @@ import java.util.Locale
 /** The shortest piece a clip can be cut down to. */
 internal const val MIN_CLIP_MS = 300L
 
+/** How long a picture stays on screen when added, and the longest it can be set to. */
+internal const val IMAGE_DEFAULT_MS = 3_000L
+internal const val IMAGE_MAX_MS = 60_000L
+
+internal enum class ClipKind { Video, Image, Audio }
+
 /**
- * One clip on the timeline: the part [startMs]..[endMs] of a video file, played at [speed] and [volume].
- * The video file itself is never changed; only the export writes a new file.
+ * One clip on the timeline: the part [startMs]..[endMs] of a file, played at [speed] and [volume].
+ * A picture has no time of its own: its "part" is simply how long it is shown.
+ * The source file itself is never changed; only the export writes a new file.
  */
 internal data class Clip(
     val id: Long,
@@ -20,6 +27,7 @@ internal data class Clip(
     val endMs: Long,
     val speed: Float = 1f,
     val volume: Float = 1f,
+    val kind: ClipKind = ClipKind.Video,
 ) {
     /** How long this clip lasts on the timeline (a faster clip is shorter). */
     val timelineMs: Long get() = ((endMs - startMs) / speed).toLong()
@@ -27,6 +35,24 @@ internal data class Clip(
 
 /** Where a point of the timeline falls: the clip, where that clip starts on the timeline, and how far into the clip (in video time). */
 internal data class Located(val index: Int, val clipStartMs: Long, val offsetMs: Long)
+
+/** A timeline of nothing but sound is saved as audio; anything with a picture is saved as a video. */
+internal val List<Clip>.isAudioOnly: Boolean get() = isNotEmpty() && all { it.kind == ClipKind.Audio }
+
+/** Sound and pictures can't share the one track yet. */
+internal fun List<Clip>.accepts(kind: ClipKind): Boolean = isEmpty() || (kind == ClipKind.Audio) == isAudioOnly
+
+/** A trim or cut of one audio file, which can be saved without re-encoding the sound. */
+internal data class SimpleCut(val startMs: Long, val endMs: Long, val keepSelection: Boolean)
+
+internal fun List<Clip>.simpleCut(): SimpleCut? {
+    if (!isAudioOnly || any { it.speed != 1f || it.volume != 1f || it.path != first().path }) return null
+    val first = first()
+    if (size == 1) return SimpleCut(first.startMs, first.endMs, keepSelection = true)
+    val last = last()
+    val removedMiddle = size == 2 && first.startMs == 0L && last.endMs == last.sourceDurationMs && first.endMs < last.startMs
+    return if (removedMiddle) SimpleCut(first.endMs, last.startMs, keepSelection = false) else null
+}
 
 internal fun List<Clip>.totalMs(): Long = sumOf { it.timelineMs }
 
@@ -53,7 +79,8 @@ internal fun List<Clip>.encode(): String {
             JSONObject()
                 .put("id", c.id).put("path", c.path).put("name", c.name)
                 .put("src", c.sourceDurationMs).put("start", c.startMs).put("end", c.endMs)
-                .put("speed", c.speed.toDouble()).put("volume", c.volume.toDouble()),
+                .put("speed", c.speed.toDouble()).put("volume", c.volume.toDouble())
+                .put("kind", c.kind.name),
         )
     }
     return array.toString()
@@ -67,6 +94,7 @@ internal fun decodeClips(json: String): List<Clip> = try {
             id = o.getLong("id"), path = o.getString("path"), name = o.getString("name"),
             sourceDurationMs = o.getLong("src"), startMs = o.getLong("start"), endMs = o.getLong("end"),
             speed = o.optDouble("speed", 1.0).toFloat(), volume = o.optDouble("volume", 1.0).toFloat(),
+            kind = ClipKind.entries.firstOrNull { it.name == o.optString("kind") } ?: ClipKind.Video,
         )
     }
 } catch (e: Exception) {

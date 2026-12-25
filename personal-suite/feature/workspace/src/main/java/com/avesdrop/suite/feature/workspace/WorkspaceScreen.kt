@@ -15,16 +15,14 @@ import com.avesdrop.suite.core.storage.AllFilesAccessScreen
 import java.io.File
 
 private enum class WorkspacePage(val label: String, @DrawableRes val icon: Int) {
-    Video("Video", R.drawable.ic_ws_video),
-    Audio("Audio", R.drawable.ic_ws_audio),
+    Editor("Editor", R.drawable.ic_ws_video),
     Photo("Photo", R.drawable.ic_ws_photo),
 }
 
 private fun pageFor(path: String): WorkspacePage? {
     val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(File(path).extension.lowercase()).orEmpty()
     return when {
-        mime.startsWith("video/") -> WorkspacePage.Video
-        mime.startsWith("audio/") -> WorkspacePage.Audio
+        mime.startsWith("video/") || mime.startsWith("audio/") -> WorkspacePage.Editor
         mime.startsWith("image/") -> WorkspacePage.Photo
         else -> null
     }
@@ -44,11 +42,11 @@ internal fun WorkspaceScreen(
     }
 }
 
-/** The three editors with the navigation along the bottom. Each keeps its state while another is shown. */
+/** The two editors with the navigation along the bottom. Each keeps its state while another is shown. */
 @Composable
 private fun WorkspaceShell(openRequest: String?, onOpenRequestHandled: () -> Unit) {
     val context = LocalContext.current
-    var page by rememberSaveable { mutableStateOf(WorkspacePage.Video) }
+    var page by rememberSaveable { mutableStateOf(WorkspacePage.Editor) }
     val pages = rememberSaveableStateHolder()
     // An export or a save in progress; leaving its page would cut it off.
     var busy by remember { mutableStateOf(false) }
@@ -88,8 +86,7 @@ private fun WorkspaceShell(openRequest: String?, onOpenRequestHandled: () -> Uni
                 val path = incoming?.takeIf { pageFor(it) == page }
                 val handled = { incoming = null }
                 when (page) {
-                    WorkspacePage.Video -> VideoEditorPage(path, handled, onBusy = { busy = it })
-                    WorkspacePage.Audio -> AudioEditorPage(path, handled, onBusy = { busy = it })
+                    WorkspacePage.Editor -> EditorPage(path, handled, onBusy = { busy = it })
                     WorkspacePage.Photo -> PhotoEditorPage(path, handled, onBusy = { busy = it })
                 }
             }

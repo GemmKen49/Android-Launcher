@@ -22,7 +22,7 @@ val WorkspaceApp = AppEntry(
     activityClassName = WorkspaceActivity::class.java.name,
 )
 
-/** The editors for video, audio and photos. */
+/** The editors: one for video, pictures and audio on a timeline, one for single photos. */
 class WorkspaceActivity : ComponentActivity() {
 
     private var hasAccess by mutableStateOf(false)
