@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.gallery
 
+import com.avesdrop.suite.core.storage.RecentOpened
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.webkit.MimeTypeMap
@@ -100,6 +101,9 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
     var page by rememberSaveable { mutableStateOf(GalleryPage.Photos) }
     var albumId by rememberSaveable { mutableStateOf<Long?>(null) }
     var viewer by remember { mutableStateOf<ViewerRequest?>(null) }
+    LaunchedEffect(viewer) {
+        viewer?.let { open -> open.items.getOrNull(open.index)?.let { RecentOpened.record(context, it.path) } }
+    }
     // Selection (paths) with the photo touched last, so "This day" knows which day is meant.
     var selection by remember { mutableStateOf(emptySet<String>()) }
     var lastSelected by remember { mutableStateOf<MediaItem?>(null) }

@@ -1,26 +1,28 @@
 package com.avesdrop.suite.feature.files
 
+import android.os.SystemClock
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.avesdrop.suite.core.R as CoreR
+import com.avesdrop.suite.core.design.IconAction
+import com.avesdrop.suite.core.storage.RecentOpened
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalViewConfiguration
-import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.res.painterResource
@@ -48,18 +50,72 @@ import com.avesdrop.suite.core.design.rememberKeptListState
 
 private sealed interface PaneDialog {
     data class Rename(val file: File) : PaneDialog
-    data object NewFolder : PaneDialog
+    data object New : PaneDialog
     data class ConfirmDelete(val files: List<File>) : PaneDialog
     data class Properties(val entry: FileEntry) : PaneDialog
     data class Details(val file: File) : PaneDialog
     data class Compare(val files: List<File>) : PaneDialog
 }
 
+private class LastTap {
+    var path: String? = null
+    var time = 0L
+    var before: Set<String> = emptySet()
+}
+
+private fun itemsText(count: Int): String = if (count == 1) "1 item" else "$count items"
+
+/** One "+" for both: pick Folder or File, then type the name (and, for a file, its extension, which may be anything). */
+@Composable
+private fun NewItemDialog(onFolder: (String) -> Unit, onFile: (String) -> Unit, onDismiss: () -> Unit) {
+    var asFile by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var extension by remember { mutableStateOf("") }
+    val fileName = listOf(name.trim(), extension.trim().trimStart('.')).let { (base, ext) ->
+        if (ext.isEmpty()) base else "$base.$ext"
+    }
+    val result = if (asFile) fileName else name.trim()
+    // A file may be only an extension (".nomedia"), a folder needs a name.
+    val valid = result.isNotEmpty() && result != "." && result != ".." && '/' !in result
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !asFile, onClick = { asFile = false }, label = { Text("Folder") })
+                    FilterChip(selected = asFile, onClick = { asFile = true }, label = { Text("File") })
+                }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text(if (asFile) "File name" else "Folder name") },
+                )
+                if (asFile) {
+                    OutlinedTextField(
+                        value = extension,
+                        onValueChange = { extension = it },
+                        singleLine = true,
+                        label = { Text("Extension") },
+                        placeholder = { Text("txt") },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { if (asFile) onFile(result) else onFolder(result) }, enabled = valid) { Text("Create") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
 private fun Set<String>.toggle(path: String): Set<String> = if (path in this) this - path else this + path
 
 /**
  * One tab: a folder browser. The current folder is the tab's data (so it is saved with the session).
- * Long-press selects; selecting shows copy / cut / trash / more. Pasting goes into this pane's folder.
+ * Tapping a file (or a folder's icon) selects it and shows copy / cut / trash / more along the bottom; a double tap
+ * opens a file and holding shows its properties. Pasting goes into this pane's folder.
  */
 @Composable
 internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsController, focused: Boolean) {
@@ -69,14 +125,6 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
     val changeTick by FileOps.changes.collectAsState()
     val clipboard by FileOps.clipboard.collectAsState()
 
-    // The File settings decide how quickly the second tap of a double tap must land.
-    val baseConfig = LocalViewConfiguration.current
-    val tapConfig = remember(baseConfig, filesPrefs.doubleTapMs) {
-        object : ViewConfiguration by baseConfig {
-            override val doubleTapTimeoutMillis: Long = filesPrefs.doubleTapMs.toLong()
-        }
-    }
-
     val currentPath = tab.data
     val current = File(currentPath)
     val root = roots.rootOf(current) ?: roots.first()
@@ -85,14 +133,33 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
     var dialog by remember { mutableStateOf<PaneDialog?>(null) }
     var moreOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
-    // Single tap on a file only highlights it; double tap opens it.
-    var highlighted by remember { mutableStateOf<String?>(null) }
+    // The last tap on a file, to tell a double tap apart. The first tap selects at once, with no waiting.
+    val lastTap = remember { LastTap() }
     var query by remember { mutableStateOf("") }
 
     fun navigate(path: String) {
         selection = emptySet()
-        highlighted = null
         controller.update(tab.id, path)
+    }
+
+    /** Going into a folder by choosing it (not by going back up), which counts as opening it. */
+    fun openFolder(path: String) {
+        RecentOpened.record(context, path)
+        navigate(path)
+    }
+
+    fun tapFile(entry: FileEntry) {
+        val now = SystemClock.uptimeMillis()
+        if (lastTap.path == entry.path && now - lastTap.time <= filesPrefs.doubleTapMs) {
+            selection = lastTap.before // the first tap's selecting is taken back
+            lastTap.path = null
+            context.openFileDoubleTap(entry.file, filesPrefs.doubleTapOpenWith)
+        } else {
+            lastTap.path = entry.path
+            lastTap.time = now
+            lastTap.before = selection
+            selection = selection.toggle(entry.path)
+        }
     }
 
     // A restored tab may point at a folder that no longer exists: fall back to the nearest one that does.
@@ -109,6 +176,9 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
     val listing = read.second.takeIf { read.first == currentPath } ?: Listing.Loading
     val entries = (listing as? Listing.Loaded)?.entries.orEmpty()
     val selectedFiles = entries.filter { it.path in selection }.map { it.file }
+
+    // Folder totals are counted in the background; the rows and the line under the breadcrumbs fill in.
+    LaunchedEffect(currentPath, changeTick) { FolderSizes.measure(File(currentPath), changeTick) }
 
     // File and folder search below the current folder. null = still searching.
     val results by produceState<List<File>?>(null, query, currentPath, searchOpen) {
@@ -137,7 +207,7 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
     val crumbs = remember(currentPath, root) {
         val relative = currentPath.removePrefix(root.dir.path).split('/').filter { it.isNotEmpty() }
         buildList {
-            add(root.label to root.dir)
+            add((if (root == roots.first()) "0" else root.label) to root.dir)
             var dir = root.dir
             relative.forEach { part ->
                 dir = File(dir, part)
@@ -146,101 +216,35 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
         }
     }
 
-    CompositionLocalProvider(LocalViewConfiguration provides tapConfig) {
+    // Keep the folder you are in visible in the breadcrumbs.
+    val crumbState = rememberLazyListState()
+    LaunchedEffect(crumbs) { crumbState.animateScrollToItem(crumbs.lastIndex) }
+
     Column(Modifier.fillMaxSize()) {
-        if (selection.isEmpty()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                LazyRow(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    itemsIndexed(crumbs) { index, (label, dir) ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { navigate(dir.path) }) { Text(label) }
-                            if (index < crumbs.lastIndex) Text("›")
-                        }
-                    }
-                }
-                TextButton(onClick = { if (searchOpen) closeSearch() else searchOpen = true }) { Text("Search") }
-                TextButton(onClick = { dialog = PaneDialog.NewFolder }) { Text("+ Folder") }
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp),
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LazyRow(
+                state = crumbState,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("${selection.size} selected", Modifier.padding(horizontal = 8.dp))
-                TextButton(onClick = { selection = entries.map { it.path }.toSet() }) { Text("All") }
-                TextButton(onClick = {
-                    FileOps.clipboard.value = Clipboard(selectedFiles, cut = false)
-                    selection = emptySet()
-                }) { Text("Copy") }
-                TextButton(onClick = {
-                    FileOps.clipboard.value = Clipboard(selectedFiles, cut = true)
-                    selection = emptySet()
-                }) { Text("Cut") }
-                TextButton(onClick = {
-                    FileOps.trash(context, selectedFiles, roots)
-                    selection = emptySet()
-                }) { Text("Trash") }
-                Box {
-                    TextButton(onClick = { moreOpen = true }) { Text("More") }
-                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                        if (selectedFiles.size == 1) {
-                            DropdownMenuItem(
-                                text = { Text("Rename") },
-                                onClick = {
-                                    moreOpen = false
-                                    dialog = PaneDialog.Rename(selectedFiles.first())
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (selectedFiles.first().isDirectory) "Properties" else "Details") },
-                                onClick = {
-                                    moreOpen = false
-                                    val target = selectedFiles.first()
-                                    if (target.isDirectory) {
-                                        entries.firstOrNull { it.path in selection }?.let { dialog = PaneDialog.Properties(it) }
-                                    } else {
-                                        dialog = PaneDialog.Details(target)
-                                    }
-                                },
-                            )
-                            if (selectedFiles.first().isFile) {
-                                DropdownMenuItem(
-                                    text = { Text("Open with other app") },
-                                    onClick = {
-                                        moreOpen = false
-                                        context.openFile(selectedFiles.first())
-                                    },
-                                )
-                            }
-                        }
-                        if (selectedFiles.size == 2 && selectedFiles.all { it.isFile }) {
-                            DropdownMenuItem(
-                                text = { Text("Compare properties") },
-                                onClick = {
-                                    moreOpen = false
-                                    dialog = PaneDialog.Compare(selectedFiles)
-                                },
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Delete permanently") },
-                            onClick = {
-                                moreOpen = false
-                                if (selectedFiles.isNotEmpty()) dialog = PaneDialog.ConfirmDelete(selectedFiles)
-                            },
-                        )
+                itemsIndexed(crumbs) { index, (label, dir) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { navigate(dir.path) }) { Text(label) }
+                        if (index < crumbs.lastIndex) Text("›")
                     }
                 }
-                TextButton(onClick = { selection = emptySet() }) { Text("✕") }
             }
+            IconAction(CoreR.drawable.ic_s_search, "Search") { if (searchOpen) closeSearch() else searchOpen = true }
+            IconAction(CoreR.drawable.ic_s_add, "New folder or file") { dialog = PaneDialog.New }
         }
+        val total = FolderSizes[currentPath]
+        Text(
+            text = total?.let { "${Formatter.formatShortFileSize(context, it.size)} · ${itemsText(it.items)}" } ?: "Counting…",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        )
 
         if (searchOpen && selection.isEmpty()) {
             OutlinedTextField(
@@ -268,7 +272,7 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
                                 onClick = {
                                     if (file.isDirectory) {
                                         closeSearch()
-                                        navigate(file.path)
+                                        openFolder(file.path)
                                     } else {
                                         context.openForView(file)
                                     }
@@ -294,23 +298,23 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
                                 FileRow(
                                     entry = entry,
                                     selected = entry.path in selection,
-                                    highlighted = entry.path == highlighted,
                                     nameMode = filesPrefs.nameTruncation,
                                     nameLines = filesPrefs.nameLines,
                                     onClick = {
                                         when {
+                                            !entry.isDirectory -> tapFile(entry)
                                             selection.isNotEmpty() -> selection = selection.toggle(entry.path)
-                                            entry.isDirectory -> navigate(entry.path)
-                                            else -> highlighted = entry.path
+                                            else -> openFolder(entry.path)
                                         }
                                     },
-                                    // Folders keep their single tap; a double tap only exists on files, outside selection mode.
-                                    onDoubleClick = if (entry.isDirectory || selection.isNotEmpty()) {
-                                        null
+                                    onIconClick = if (entry.isDirectory) {
+                                        { selection = selection.toggle(entry.path) }
                                     } else {
-                                        { context.openFileDoubleTap(entry.file, filesPrefs.doubleTapOpenWith) }
+                                        null
                                     },
-                                    onLongClick = { selection = selection.toggle(entry.path) },
+                                    onLongClick = {
+                                        dialog = if (entry.isDirectory) PaneDialog.Properties(entry) else PaneDialog.Details(entry.file)
+                                    },
                                 )
                             }
                         }
@@ -330,11 +334,76 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
                     text = "${if (clip.cut) "Move" else "Copy"} ${clip.files.size} item(s)",
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { FileOps.paste(context, current) }) { Text("Paste here") }
-                TextButton(onClick = { FileOps.clipboard.value = null }) { Text("Cancel") }
+                IconAction(CoreR.drawable.ic_s_paste, "Paste here") { FileOps.paste(context, current) }
+                IconAction(CoreR.drawable.ic_s_close, "Cancel") { FileOps.clipboard.value = null }
             }
         }
-    }
+
+        if (selection.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("${selection.size}", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleMedium)
+                IconAction(CoreR.drawable.ic_s_select_all, "Select all") { selection = entries.map { it.path }.toSet() }
+                IconAction(CoreR.drawable.ic_s_copy, "Copy") {
+                    FileOps.clipboard.value = Clipboard(selectedFiles, cut = false)
+                    selection = emptySet()
+                }
+                IconAction(CoreR.drawable.ic_s_cut, "Cut") {
+                    FileOps.clipboard.value = Clipboard(selectedFiles, cut = true)
+                    selection = emptySet()
+                }
+                IconAction(CoreR.drawable.ic_s_delete, "Move to trash") {
+                    FileOps.trash(context, selectedFiles, roots)
+                    selection = emptySet()
+                }
+                Box {
+                    IconAction(CoreR.drawable.ic_s_more_vert, "More") { moreOpen = true }
+                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                        if (selectedFiles.size == 1) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                onClick = {
+                                    moreOpen = false
+                                    dialog = PaneDialog.Rename(selectedFiles.first())
+                                },
+                            )
+                            if (selectedFiles.first().isFile) {
+                                DropdownMenuItem(
+                                    text = { Text("Open with other app") },
+                                    onClick = {
+                                        moreOpen = false
+                                        context.openFileWith(selectedFiles.first())
+                                    },
+                                )
+                            }
+                        }
+                        if (selectedFiles.size == 2 && selectedFiles.all { it.isFile }) {
+                            DropdownMenuItem(
+                                text = { Text("Compare properties") },
+                                onClick = {
+                                    moreOpen = false
+                                    dialog = PaneDialog.Compare(selectedFiles)
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Delete permanently") },
+                            onClick = {
+                                moreOpen = false
+                                if (selectedFiles.isNotEmpty()) dialog = PaneDialog.ConfirmDelete(selectedFiles)
+                            },
+                        )
+                    }
+                }
+                IconAction(CoreR.drawable.ic_s_close, "Clear selection") { selection = emptySet() }
+            }
+        }
     }
 
     when (val d = dialog) {
@@ -350,12 +419,13 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
             },
             onDismiss = { dialog = null },
         )
-        PaneDialog.NewFolder -> NameDialog(
-            title = "New folder",
-            initial = "",
-            confirmLabel = "Create",
-            onConfirm = { name ->
+        PaneDialog.New -> NewItemDialog(
+            onFolder = { name ->
                 FileOps.newFolder(context, current, name)
+                dialog = null
+            },
+            onFile = { name ->
+                FileOps.newFile(context, current, name)
                 dialog = null
             },
             onDismiss = { dialog = null },
@@ -382,37 +452,37 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
 private fun FileRow(
     entry: FileEntry,
     selected: Boolean,
-    highlighted: Boolean,
     nameMode: NameTruncation,
     nameLines: Int,
     onClick: () -> Unit,
-    onDoubleClick: (() -> Unit)?,
+    onIconClick: (() -> Unit)?,
     onLongClick: () -> Unit,
 ) {
     val context = LocalContext.current
     val date = remember(entry.modified) {
         DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(entry.modified))
     }
-    val subtitle = if (entry.isDirectory) date else "${Formatter.formatShortFileSize(context, entry.size)} · $date"
+    val subtitle = if (entry.isDirectory) {
+        val stat = FolderSizes[entry.path]
+        if (stat == null) date else "${Formatter.formatShortFileSize(context, stat.size)} · ${itemsText(stat.items)} · $date"
+    } else {
+        "${Formatter.formatShortFileSize(context, entry.size)} · $date"
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                when {
-                    selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                    highlighted -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                    else -> Color.Transparent
-                }
-            )
-            .combinedClickable(onClick = onClick, onDoubleClick = onDoubleClick, onLongClick = onLongClick)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else Color.Transparent)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Image(
             painter = painterResource(if (entry.isDirectory) R.drawable.ic_folder else R.drawable.ic_file),
-            contentDescription = null,
-            modifier = Modifier.size(36.dp),
+            contentDescription = if (onIconClick != null) "Select folder" else null,
+            modifier = Modifier
+                .size(36.dp)
+                .then(if (onIconClick != null) Modifier.clickable(onClick = onIconClick) else Modifier),
         )
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {

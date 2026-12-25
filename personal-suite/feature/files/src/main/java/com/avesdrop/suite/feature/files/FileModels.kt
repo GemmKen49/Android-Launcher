@@ -15,6 +15,7 @@ import androidx.core.content.FileProvider
 import com.avesdrop.suite.core.prefs.FilesPrefs
 import com.avesdrop.suite.core.prefs.SortBy
 import com.avesdrop.suite.core.registry.launchAppWithPath
+import com.avesdrop.suite.core.storage.RecentOpened
 import com.avesdrop.suite.core.tabs.Tab
 import java.io.File
 
@@ -42,6 +43,9 @@ internal fun tabTitle(tab: Tab, roots: List<StorageRoot>): String {
     return roots.firstOrNull { it.dir.path == file.path }?.label ?: file.name.ifEmpty { "/" }
 }
 
+/** Folders have no extension, whatever their names look like. */
+private fun extensionOf(entry: FileEntry): String = if (entry.isDirectory) "" else entry.file.extension
+
 /** Sorted by the user's quick settings. Blocking: call off the main thread. */
 internal fun readDirectory(dir: File, prefs: FilesPrefs): Listing {
     val children = dir.listFiles() ?: return Listing.Unreadable
@@ -54,6 +58,8 @@ internal fun readDirectory(dir: File, prefs: FilesPrefs): Listing {
         SortBy.Name -> compareBy<FileEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
         SortBy.Date -> compareBy<FileEntry> { it.modified }
         SortBy.Size -> compareBy<FileEntry> { it.size }
+        SortBy.Extension -> compareBy<FileEntry, String>(String.CASE_INSENSITIVE_ORDER) { extensionOf(it) }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
     }
     val ordered = if (prefs.descending) byField.reversed() else byField
     val comparator = if (prefs.foldersFirst) compareBy<FileEntry> { !it.isDirectory }.then(ordered) else ordered
@@ -83,6 +89,7 @@ fun mimeTypeOf(file: File): String? =
     MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
 
 fun Context.openFile(file: File) {
+    RecentOpened.record(this, file.path)
     val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
     val intent = Intent(Intent.ACTION_VIEW)
         .setDataAndType(uri, mimeTypeOf(file) ?: "*/*")
@@ -90,7 +97,8 @@ fun Context.openFile(file: File) {
     try {
         startActivity(intent)
     } catch (e: ActivityNotFoundException) {
-        Toast.makeText(this, "No app can open ${file.name}", Toast.LENGTH_SHORT).show()
+        // Nothing claims this kind of file: list every app and let the user choose.
+        chooseAppFor(file, "*/*")
     }
 }
 
@@ -125,6 +133,7 @@ internal fun isAudioFile(file: File): Boolean = mimeTypeOf(file)?.startsWith("au
  * everything else in the app that handles it.
  */
 fun Context.openForView(file: File) {
+    RecentOpened.record(this, file.path)
     when {
         isImageFile(file) && launchAppWithPath("gallery", file.path) -> Unit
         isVideoFile(file) && launchAppWithPath("player", file.path) -> Unit
@@ -139,9 +148,18 @@ fun Context.openForView(file: File) {
 
 /** Always asks which app to open the file with. */
 fun Context.openFileWith(file: File) {
+    RecentOpened.record(this, file.path)
+    val type = mimeTypeOf(file)
+    val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+    val probe = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type ?: "*/*")
+    // A type no app handles would give an empty list: offer every app instead.
+    chooseAppFor(file, if (type != null && packageManager.queryIntentActivities(probe, 0).isNotEmpty()) type else "*/*")
+}
+
+private fun Context.chooseAppFor(file: File, type: String) {
     val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
     val view = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(uri, mimeTypeOf(file) ?: "*/*")
+        .setDataAndType(uri, type)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     view.clipData = ClipData.newRawUri(file.name, uri)
     try {

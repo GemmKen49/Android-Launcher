@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.player
 
+import com.avesdrop.suite.core.storage.RecentOpened
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -126,12 +127,14 @@ private fun PlayerShell(onAllTabsClosed: () -> Unit, openRequest: String?, onOpe
 @Composable
 private fun PlayerTabContent(tab: Tab, focused: Boolean, controller: TabsController) {
     val page = remember(tab.data) { decodePage(tab.data) }
+    val context = LocalContext.current
     when (page) {
         is LibraryPage -> LibraryContent(
             page = page,
             focused = focused,
             onChange = { controller.update(tab.id, it.encode()) },
             onPlay = { src, path ->
+                RecentOpened.record(context, path)
                 controller.update(tab.id, PlayingPage(src, path, path, 0L, true, page).encode())
             },
         )

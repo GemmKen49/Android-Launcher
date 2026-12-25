@@ -169,6 +169,14 @@ internal object FileOps {
         OpOutcome(if (ok) 1 else 0, if (ok) 0 else 1, listOf(folder.path))
     }
 
+    /** Creates an empty file of any name; an existing one is never overwritten. */
+    fun newFile(context: Context, parent: File, name: String) = start(context, null) {
+        val valid = name.isNotBlank() && '/' !in name
+        val file = File(parent, name)
+        val ok = valid && runCatching { file.createNewFile() }.getOrDefault(false)
+        OpOutcome(if (ok) 1 else 0, if (ok) 0 else 1, listOf(file.path))
+    }
+
     // ---- trashcan ----
 
     /** Blocking: call off the main thread. */

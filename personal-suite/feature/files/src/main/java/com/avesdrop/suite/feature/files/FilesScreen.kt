@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.files
 
+import com.avesdrop.suite.core.storage.RecentOpened
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -61,7 +62,10 @@ private fun FilesShell(onAllTabsClosed: () -> Unit, openRequest: String?, onOpen
         val tabs = controller ?: return@LaunchedEffect
         val target = File(path)
         page = FilesPage.Files
-        if (target.isDirectory) tabs.openNewTab(path) else if (target.isFile) context.openForView(target)
+        if (target.isDirectory) {
+            RecentOpened.record(context, path)
+            tabs.openNewTab(path)
+        } else if (target.isFile) context.openForView(target)
         onOpenRequestHandled()
     }
     val busy by FileOps.busy.collectAsState()

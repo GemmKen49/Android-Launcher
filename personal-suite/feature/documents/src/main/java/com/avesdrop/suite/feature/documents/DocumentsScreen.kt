@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.documents
 
+import com.avesdrop.suite.core.storage.RecentOpened
 import android.content.Context
 import android.provider.MediaStore
 import android.text.format.Formatter
@@ -101,7 +102,11 @@ private fun tabTitle(tab: Tab): String =
 private fun DocumentPane(tab: Tab, controller: TabsController) {
     val path = DocTab.parse(tab.data).path
     if (path == null) {
-        PdfPicker { picked -> controller.update(tab.id, DocTab(picked, 0).encode()) }
+        val context = LocalContext.current
+        PdfPicker { picked ->
+            RecentOpened.record(context, picked)
+            controller.update(tab.id, DocTab(picked, 0).encode())
+        }
     } else {
         // Keyed by the file: turning pages updates the tab's data but must not reopen the document.
         key(tab.id, path) {

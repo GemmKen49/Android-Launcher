@@ -21,6 +21,7 @@ data class Appearance(
     val drawerIconSize: Float = 30f, // dp
     val cardOpacity: Float = 0.75f,
     val cardCornerRadius: Float = 16f, // dp
+    val iconCorner: Float = 25f, // app icon rounding, percent of the side; 50 = circle
     val drawerScrim: Float = 0.45f,
     // Gallery
     val galleryColumns: Int = 4, // square grid: columns; dynamic layout: roughly how many photos fit in a row

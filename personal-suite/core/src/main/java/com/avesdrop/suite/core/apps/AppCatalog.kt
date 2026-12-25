@@ -42,11 +42,20 @@ class AppCatalog private constructor(private val context: Context) {
         scope.launch {
             val installed = launcherApps.getActivityList(null, Process.myUserHandle())
                 .filter { it.componentName.packageName != context.packageName }
-                .map { LauncherItem.Installed(it.label.toString(), it.componentName) }
+                .map { custom(LauncherItem.Installed(it.label.toString(), it.componentName)) }
             val internal = AppRegistry.entries.map {
-                LauncherItem.Internal(context.getString(it.labelRes), it)
+                custom(LauncherItem.Internal(context.getString(it.labelRes), it))
             }
             _items.value = (installed + internal).sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+        }
+    }
+
+    private fun custom(item: LauncherItem): LauncherItem {
+        val name = AppOverrides.name(context, item.key) ?: item.originalLabel
+        val stamp = AppOverrides.iconStamp(context, item.key)
+        return when (item) {
+            is LauncherItem.Installed -> item.copy(label = name, iconStamp = stamp)
+            is LauncherItem.Internal -> item.copy(label = name, iconStamp = stamp)
         }
     }
 

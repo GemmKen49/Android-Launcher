@@ -1,6 +1,5 @@
 package com.avesdrop.suite.launcher
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -18,6 +17,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.avesdrop.suite.core.apps.AppCatalog
 import com.avesdrop.suite.core.apps.LauncherItem
-import com.avesdrop.suite.core.apps.openAppInfo
 import com.avesdrop.suite.core.prefs.LocalAppearance
 import com.avesdrop.suite.feature.music.MusicMiniControls
 import com.avesdrop.suite.core.prefs.SuitePrefs
@@ -85,20 +84,13 @@ fun LauncherScreen(
     val dock = pinnedKeys.orEmpty().mapNotNull { byKey[it] }.take(DOCK_SLOTS)
     val drawerItems = remember(items, hidden) { items.filter { it.key !in hidden } }
 
-    fun togglePin(item: LauncherItem) {
-        val keys = pinnedKeys ?: return
-        when {
-            item.key in keys -> scope.launch { prefs.setPinned(keys - item.key) }
-            keys.size >= DOCK_SLOTS -> Toast.makeText(context, "Dock is full", Toast.LENGTH_SHORT).show()
-            else -> scope.launch { prefs.setPinned(keys + item.key) }
-        }
-    }
-
-    fun actionsFor(item: LauncherItem, showHide: Boolean): List<CellAction> = buildList {
-        val isPinned = item.key in pinnedKeys.orEmpty()
-        add(CellAction(if (isPinned) "Unpin from dock" else "Pin to dock") { togglePin(item) })
-        if (showHide) add(CellAction("Hide from drawer") { scope.launch { prefs.setHidden(item.key, true) } })
-        if (item is LauncherItem.Installed) add(CellAction("App info") { context.openAppInfo(item) })
+    // The app whose pop-up is open (its key), and whether hiding is offered there. Saved, so that it is still
+    // there if the screen is rebuilt while an icon is being picked.
+    var popupKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var popupCanHide by rememberSaveable { mutableStateOf(false) }
+    fun showPopup(item: LauncherItem, canHide: Boolean) {
+        popupCanHide = canHide
+        popupKey = item.key
     }
 
     fun removeWidget(id: Int) {
@@ -140,6 +132,7 @@ fun LauncherScreen(
                 // Pressing Home closes the drawer and returns to the home state.
                 LaunchedEffect(homeTick) {
                     if (homeTick > 0) {
+                        popupKey = null
                         pager.settle(0)
                         snap.settle(0)
                     }
@@ -178,7 +171,7 @@ fun LauncherScreen(
                             active = isActive,
                             isDefaultHome = isDefaultHome,
                             dock = dock,
-                            actionsFor = { actionsFor(it, showHide = false) },
+                            onAppPopup = { showPopup(it, canHide = false) },
                             onRequestDefault = onRequestDefault,
                             pager = pager,
                         )
@@ -217,7 +210,7 @@ fun LauncherScreen(
                 Drawer(
                     pager = pager,
                     items = drawerItems,
-                    actionsFor = { actionsFor(it, showHide = true) },
+                    onAppPopup = { showPopup(it, canHide = true) },
                     onOpenSettings = onOpenSettings,
                 )
             }
@@ -235,6 +228,12 @@ fun LauncherScreen(
                 StatsPage(displayed = isActive, pager = pager, onShowMore = onShowMoreUsage)
             }
         }
+
+        AppPopup(
+            item = popupKey?.let { byKey[it] },
+            onHide = popupKey?.takeIf { popupCanHide }?.let { key -> { scope.launch { prefs.setHidden(key, true) }; Unit } },
+            onDismiss = { popupKey = null },
+        )
     }
 }
 
@@ -250,7 +249,7 @@ private fun HomePage(
     active: Boolean,
     isDefaultHome: Boolean,
     dock: List<LauncherItem>,
-    actionsFor: (LauncherItem) -> List<CellAction>,
+    onAppPopup: (LauncherItem) -> Unit,
     onRequestDefault: () -> Unit,
     pager: PagerController,
 ) {
@@ -325,7 +324,7 @@ private fun HomePage(
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 dock.forEach { item ->
-                    AppCell(item = item, style = CellStyle.Dock, actions = actionsFor(item))
+                    key(item.key) { AppCell(item = item, style = CellStyle.Dock, onLongPress = { onAppPopup(item) }) }
                 }
             }
         }
@@ -341,7 +340,7 @@ private fun HomePage(
 private fun Drawer(
     pager: PagerController,
     items: List<LauncherItem>,
-    actionsFor: (LauncherItem) -> List<CellAction>,
+    onAppPopup: (LauncherItem) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val appearance = LocalAppearance.current
@@ -406,7 +405,7 @@ private fun Drawer(
                         items(results, key = { it.key }) { result ->
                             SearchResultCard(
                                 result = result,
-                                actions = result.item?.let(actionsFor).orEmpty(),
+                                onLongPress = result.item?.let { item -> { onAppPopup(item) } },
                                 onOpened = { pager.settle(0) },
                             )
                         }
@@ -432,7 +431,7 @@ private fun Drawer(
                                 AppCell(
                                     item = item,
                                     style = CellStyle.Card,
-                                    actions = actionsFor(item),
+                                    onLongPress = { onAppPopup(item) },
                                     modifier = Modifier.alpha(dim),
                                     onLaunched = { pager.settle(0) },
                                 )

@@ -1,5 +1,7 @@
 package com.avesdrop.suite.launcher
 
+import com.avesdrop.suite.core.apps.appIconShape
+import com.avesdrop.suite.core.apps.shapedBitmap
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.pm.PackageManager
@@ -156,11 +158,11 @@ private fun AppIcon(packageName: String) {
     val context = LocalContext.current
     val icon by produceState<ImageBitmap?>(null, packageName) {
         value = withContext(Dispatchers.IO) {
-            runCatching { context.packageManager.getApplicationIcon(packageName).renderFitted(96, 96) }.getOrNull()
+            runCatching { shapedBitmap(context.packageManager.getApplicationIcon(packageName), 96) }.getOrNull()
         }
     }
     Box(Modifier.size(36.dp)) {
-        icon?.let { Image(it, contentDescription = null, modifier = Modifier.size(36.dp)) }
+        icon?.let { Image(it, contentDescription = null, modifier = Modifier.size(36.dp).clip(appIconShape())) }
     }
 }
 

@@ -23,7 +23,7 @@ enum class ThemeMode {
     fun next(): ThemeMode = entries[(ordinal + 1) % entries.size]
 }
 
-enum class SortBy { Name, Date, Size }
+enum class SortBy { Name, Date, Size, Extension }
 
 /** File manager quick settings. */
 data class FilesPrefs(
@@ -77,6 +77,7 @@ class SuitePrefs private constructor(private val store: DataStore<Preferences>) 
             drawerIconSize = p[A_DRAWER_ICON] ?: d.drawerIconSize,
             cardOpacity = p[A_CARD_OPACITY] ?: d.cardOpacity,
             cardCornerRadius = p[A_CARD_RADIUS] ?: d.cardCornerRadius,
+            iconCorner = (p[A_ICON_CORNER] ?: d.iconCorner).coerceIn(0f, 50f),
             drawerScrim = p[A_SCRIM] ?: d.drawerScrim,
             galleryColumns = p[A_GALLERY_COLUMNS] ?: d.galleryColumns,
             galleryDynamic = p[A_GALLERY_DYNAMIC] ?: d.galleryDynamic,
@@ -171,6 +172,7 @@ class SuitePrefs private constructor(private val store: DataStore<Preferences>) 
             p[A_DRAWER_ICON] = a.drawerIconSize
             p[A_CARD_OPACITY] = a.cardOpacity
             p[A_CARD_RADIUS] = a.cardCornerRadius
+            p[A_ICON_CORNER] = a.iconCorner
             p[A_SCRIM] = a.drawerScrim
             p[A_GALLERY_COLUMNS] = a.galleryColumns
             p[A_GALLERY_DYNAMIC] = a.galleryDynamic
@@ -226,6 +228,7 @@ class SuitePrefs private constructor(private val store: DataStore<Preferences>) 
         private val A_CARD_OPACITY = floatPreferencesKey("a_card_opacity")
         private val A_CARD_RADIUS = floatPreferencesKey("a_card_radius")
         private val A_SCRIM = floatPreferencesKey("a_scrim")
+        private val A_ICON_CORNER = floatPreferencesKey("a_icon_corner")
         private val A_GALLERY_COLUMNS = intPreferencesKey("a_gallery_columns")
         private val A_GALLERY_DYNAMIC = booleanPreferencesKey("a_gallery_dynamic")
         private val A_GALLERY_GAP = intPreferencesKey("a_gallery_gap")

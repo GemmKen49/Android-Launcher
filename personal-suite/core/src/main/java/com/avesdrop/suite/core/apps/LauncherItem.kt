@@ -17,11 +17,25 @@ sealed class LauncherItem {
     abstract val key: String
     abstract val label: String
 
-    data class Installed(override val label: String, val component: ComponentName) : LauncherItem() {
+    /** [label] is what is shown (the user's name for it, if set); [iconStamp] is non-zero for a custom icon. */
+    abstract val originalLabel: String
+    abstract val iconStamp: Long
+
+    data class Installed(
+        override val label: String,
+        val component: ComponentName,
+        override val originalLabel: String = label,
+        override val iconStamp: Long = 0L,
+    ) : LauncherItem() {
         override val key: String get() = "app:${component.flattenToString()}"
     }
 
-    data class Internal(override val label: String, val entry: AppEntry) : LauncherItem() {
+    data class Internal(
+        override val label: String,
+        val entry: AppEntry,
+        override val originalLabel: String = label,
+        override val iconStamp: Long = 0L,
+    ) : LauncherItem() {
         override val key: String get() = "internal:${entry.id}"
     }
 }

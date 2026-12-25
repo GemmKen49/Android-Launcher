@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.music
 
+import com.avesdrop.suite.core.storage.RecentOpened
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
@@ -277,7 +278,14 @@ internal fun SongsPage(
                         playing = song.path == currentPath,
                         selected = song.path in selected,
                         modifier = Modifier.combinedClickable(
-                            onClick = { if (selecting) toggle(song.path) else controller?.playNow(mediaItemFor(song)) },
+                            onClick = {
+                                if (selecting) {
+                                    toggle(song.path)
+                                } else {
+                                    RecentOpened.record(context, song.path)
+                                    controller?.playNow(mediaItemFor(song))
+                                }
+                            },
                             onLongClick = { toggle(song.path) },
                         ),
                         trailing = {

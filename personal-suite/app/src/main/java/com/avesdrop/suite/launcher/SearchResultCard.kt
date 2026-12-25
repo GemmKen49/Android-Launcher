@@ -14,10 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,22 +23,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.avesdrop.suite.core.apps.AppIcon
 import com.avesdrop.suite.core.prefs.LocalAppearance
-import com.avesdrop.suite.core.apps.LauncherItem
 import com.avesdrop.suite.core.search.SearchResult
 
-/** One row in the search results. Tap runs the result's own navigation, long-press shows [actions] if any. */
+/** One row in the search results. Tap runs the result's own navigation, long-press on an app calls [onLongPress]. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SearchResultCard(
     result: SearchResult,
-    actions: List<CellAction>,
+    onLongPress: (() -> Unit)?,
     onOpened: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val appearance = LocalAppearance.current
-    var menuOpen by remember { mutableStateOf(false) }
-
     Box(modifier) {
         Row(
             modifier = Modifier
@@ -54,7 +47,7 @@ fun SearchResultCard(
                         result.open(context)
                         onOpened()
                     },
-                    onLongClick = { if (actions.isNotEmpty()) menuOpen = true },
+                    onLongClick = onLongPress,
                 )
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -89,11 +82,5 @@ fun SearchResultCard(
                 maxLines = 1,
             )
         }
-        ActionMenu(
-            expanded = menuOpen,
-            onDismiss = { menuOpen = false },
-            actions = actions,
-            header = (result.item as? LauncherItem.Installed)?.component?.packageName,
-        )
     }
 }

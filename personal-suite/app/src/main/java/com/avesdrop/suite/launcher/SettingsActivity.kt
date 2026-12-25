@@ -46,6 +46,8 @@ import com.avesdrop.suite.core.prefs.LocalAppearance
 import com.avesdrop.suite.core.prefs.NameTruncation
 import com.avesdrop.suite.core.prefs.RAINROUTE_WIDGET_ID
 import com.avesdrop.suite.core.prefs.SortBy
+import kotlinx.coroutines.flow.map
+import com.avesdrop.suite.core.registry.AppRegistry
 import com.avesdrop.suite.core.prefs.SuitePrefs
 import com.avesdrop.suite.core.prefs.ThemeMode
 import com.avesdrop.suite.core.prefs.WidgetPlacement
@@ -366,6 +368,19 @@ private fun rememberSampleItems(): List<LauncherItem> {
     return items.take(6)
 }
 
+private class SavedDock(val keys: List<String>?)
+
+/** The apps really in the dock, in order, so the previews follow every change made to it. */
+@Composable
+private fun rememberDockItems(): List<LauncherItem> {
+    val context = LocalContext.current
+    val items by remember { AppCatalog.get(context).items }.collectAsState()
+    val stored by remember { SuitePrefs.get(context).pinnedKeys.map { SavedDock(it) } }.collectAsState(initial = null)
+    val current = stored ?: return emptyList()
+    val byKey = remember(items) { items.associateBy { it.key } }
+    return (current.keys ?: AppRegistry.entries.map { "internal:${it.id}" }).mapNotNull { byKey[it] }.take(DOCK_SLOTS)
+}
+
 /**
  * The home screen at the real screen ratio, scaled down inside a bordered frame, so the clock's vertical
  * position is visible. An example dock sits at the bottom and follows the dock icon size.
@@ -373,7 +388,7 @@ private fun rememberSampleItems(): List<LauncherItem> {
 @Composable
 private fun HomePreview(a: Appearance) {
     val context = LocalContext.current
-    val samples = rememberSampleItems()
+    val dock = rememberDockItems()
     val metrics = context.resources.displayMetrics
     val screenWidthDp = metrics.widthPixels / metrics.density
     val screenHeightDp = metrics.heightPixels / metrics.density
@@ -420,7 +435,7 @@ private fun HomePreview(a: Appearance) {
                                     .padding(bottom = 16.dp),
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                             ) {
-                                samples.take(5).forEach { AppCell(item = it, style = CellStyle.Dock, actions = emptyList()) }
+                                dock.forEach { key(it.key) { AppCell(item = it, style = CellStyle.Dock) } }
                             }
                         }
                     }
@@ -432,7 +447,7 @@ private fun HomePreview(a: Appearance) {
 
 @Composable
 private fun DockPreview(a: Appearance) {
-    val samples = rememberSampleItems()
+    val dock = rememberDockItems()
     CompositionLocalProvider(LocalAppearance provides a) {
         PreviewBox {
             NonInteractive {
@@ -440,7 +455,7 @@ private fun DockPreview(a: Appearance) {
                     modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
-                    samples.take(5).forEach { AppCell(item = it, style = CellStyle.Dock, actions = emptyList()) }
+                    dock.forEach { key(it.key) { AppCell(item = it, style = CellStyle.Dock) } }
                 }
             }
         }
@@ -472,7 +487,6 @@ private fun DrawerPreview(a: Appearance) {
                                     AppCell(
                                         item = item,
                                         style = CellStyle.Card,
-                                        actions = emptyList(),
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -667,6 +681,13 @@ private fun DockPage(editor: Editor, onBack: () -> Unit) {
                 { v -> editor.edit { copy(dockIconSize = v) } }, editor::commit,
             )
         }
+        item {
+            SliderRow(
+                "Corner rounding (all app icons)", a.iconCorner, 0f..50f,
+                { if (it.roundToInt() >= 50) "Circle" else "${it.roundToInt()}%" },
+                { v -> editor.edit { copy(iconCorner = v) } }, editor::commit,
+            )
+        }
         item { SectionTitle("Apps in the dock") }
         item { DockEditor() }
     }
@@ -691,6 +712,13 @@ private fun DrawerPage(editor: Editor, onBack: () -> Unit) {
             SliderRow(
                 "Icon size", a.drawerIconSize, 28f..56f, { "${it.roundToInt()} dp" },
                 { v -> editor.edit { copy(drawerIconSize = v) } }, editor::commit,
+            )
+        }
+        item {
+            SliderRow(
+                "Corner rounding (all app icons)", a.iconCorner, 0f..50f,
+                { if (it.roundToInt() >= 50) "Circle" else "${it.roundToInt()}%" },
+                { v -> editor.edit { copy(iconCorner = v) } }, editor::commit,
             )
         }
         item {
@@ -1049,7 +1077,7 @@ private fun FilePage() {
         item { SwitchRow("Show hidden files", fp.showHidden) { update { copy(showHidden = it) } } }
         item { SectionTitle("Sort by") }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SortBy.entries.forEach { sort ->
                     FilterChip(
                         selected = fp.sortBy == sort,
