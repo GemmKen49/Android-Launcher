@@ -1,13 +1,11 @@
 package com.avesdrop.suite.feature.workspace
 
-import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 
 /** A freehand line. Points are in the upright photo (0..1 each way); [width] is a fraction of the photo's shorter side. */
 internal data class InkStroke(val color: Int, val width: Float, val points: List<Pair<Float, Float>>)
@@ -40,7 +38,7 @@ internal data class EditRecipe(
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Saving the work in progress
+// The work in progress, as text (kept in the project by ProjectStore)
 // ---------------------------------------------------------------------------------------------------------------
 
 private fun floats(vararg values: Float): JSONArray {
@@ -49,7 +47,7 @@ private fun floats(vararg values: Float): JSONArray {
     return array
 }
 
-private fun EditRecipe.toJson(): String {
+internal fun EditRecipe.toJson(): String {
     val strokeArray = JSONArray()
     for (stroke in strokes) {
         val flat = JSONArray()
@@ -79,7 +77,7 @@ private fun EditRecipe.toJson(): String {
         .toString()
 }
 
-private fun decodeRecipe(json: String): EditRecipe {
+internal fun decodeRecipe(json: String): EditRecipe {
     val o = JSONObject(json)
     val crop = o.getJSONArray("crop")
     val strokes = ArrayList<InkStroke>()
@@ -114,24 +112,6 @@ private fun decodeRecipe(json: String): EditRecipe {
         strokes = strokes,
         texts = texts,
     )
-}
-
-/** The one edit in progress, kept in the app's storage. */
-internal object EditStore {
-    private fun file(context: Context) = File(context.applicationContext.filesDir, "gallery_editor.json")
-
-    fun load(context: Context): EditRecipe? =
-        runCatching { decodeRecipe(file(context).readText()) }.getOrNull()?.takeIf { File(it.path).isFile }
-
-    /** Saves [recipe], or forgets the edit when it is null. */
-    fun save(context: Context, recipe: EditRecipe?) {
-        val target = file(context)
-        if (recipe == null) {
-            target.delete()
-        } else {
-            runCatching { target.writeText(recipe.toJson()) }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

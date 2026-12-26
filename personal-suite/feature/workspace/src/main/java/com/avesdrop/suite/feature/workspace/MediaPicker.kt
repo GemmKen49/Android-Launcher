@@ -1,6 +1,7 @@
 package com.avesdrop.suite.feature.workspace
 
 import android.webkit.MimeTypeMap
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -8,6 +9,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,15 +27,24 @@ internal fun isAudioPath(path: String): Boolean =
 /** Formats the preview and the export can both show. */
 private val PICTURE_FORMATS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp")
 
-/** Picks one video, picture or song. With [lane] set, only songs are offered, for that extra track. */
+/**
+ * Picks videos, pictures and songs, kept in the order they were tapped. With [lane] set, only songs are offered, for
+ * that extra track. [single] picks exactly one, straight away.
+ */
 @Composable
 internal fun MediaPickerDialog(
     kind: ClipKind,
     lane: Lane?,
     onKind: (ClipKind) -> Unit,
-    onPick: (Clip) -> Unit,
+    onPick: (List<Clip>) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var picked by remember { mutableStateOf(emptyList<Clip>()) }
+    /** A second tap on the same file takes it out again. */
+    fun toggle(clip: Clip) {
+        picked = if (picked.any { it.path == clip.path }) picked.filterNot { it.path == clip.path } else picked + clip
+    }
+    fun number(path: String): Int = picked.indexOfFirst { it.path == path } + 1
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (lane == null) "Add to timeline" else "Add ${lane.name.lowercase()}") },
@@ -48,14 +59,18 @@ internal fun MediaPickerDialog(
                 }
                 Box(Modifier.fillMaxWidth().height(380.dp)) {
                     when (kind) {
-                        ClipKind.Video -> VideoList(onPick)
-                        ClipKind.Image -> ImageGrid(onPick)
-                        ClipKind.Audio -> AudioList(onPick)
+                        ClipKind.Video -> VideoList(::number, ::toggle)
+                        ClipKind.Image -> ImageGrid(::number, ::toggle)
+                        ClipKind.Audio -> AudioList(::number, ::toggle)
                     }
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            TextButton(onClick = { onPick(picked) }, enabled = picked.isNotEmpty()) {
+                Text(if (picked.isEmpty()) "Add" else "Add (${picked.size})")
+            }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -71,7 +86,7 @@ private fun <T> Loaded(list: List<T>?, content: @Composable (List<T>) -> Unit) {
 }
 
 @Composable
-private fun VideoList(onPick: (Clip) -> Unit) {
+private fun VideoList(number: (String) -> Int, onPick: (Clip) -> Unit) {
     val context = LocalContext.current
     val videos by produceState<List<VideoItem>?>(null) { value = withContext(Dispatchers.IO) { loadVideos(context) } }
     Loaded(videos) { list ->
@@ -86,6 +101,7 @@ private fun VideoList(onPick: (Clip) -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     VideoThumb(video, Modifier.width(80.dp).height(45.dp))
+                    PickNumber(number(video.path))
                     Column(Modifier.weight(1f)) {
                         Text(video.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                         Text(durationLabel(video.durationMs), style = MaterialTheme.typography.bodySmall)
@@ -97,7 +113,7 @@ private fun VideoList(onPick: (Clip) -> Unit) {
 }
 
 @Composable
-private fun ImageGrid(onPick: (Clip) -> Unit) {
+private fun ImageGrid(number: (String) -> Int, onPick: (Clip) -> Unit) {
     val context = LocalContext.current
     val images by produceState<List<ImageItem>?>(null) {
         value = withContext(Dispatchers.IO) { loadImages(context).filter { File(it.path).extension.lowercase() in PICTURE_FORMATS } }
@@ -110,8 +126,7 @@ private fun ImageGrid(onPick: (Clip) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             items(list, key = { it.path }) { image ->
-                ImageThumb(
-                    image,
+                Box(
                     Modifier.aspectRatio(1f).clickable {
                         onPick(
                             Clip(
@@ -120,14 +135,17 @@ private fun ImageGrid(onPick: (Clip) -> Unit) {
                             ),
                         )
                     },
-                )
+                ) {
+                    ImageThumb(image, Modifier.fillMaxSize())
+                    PickNumber(number(image.path), Modifier.align(Alignment.TopEnd).padding(4.dp))
+                }
             }
         }
     }
 }
 
 @Composable
-private fun AudioList(onPick: (Clip) -> Unit) {
+private fun AudioList(number: (String) -> Int, onPick: (Clip) -> Unit) {
     val context = LocalContext.current
     val songs by produceState<List<AudioItem>?>(null) { value = withContext(Dispatchers.IO) { loadAudio(context) } }
     Loaded(songs) { list ->
@@ -141,7 +159,10 @@ private fun AudioList(onPick: (Clip) -> Unit) {
                         }
                         .padding(vertical = 8.dp),
                 ) {
-                    Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PickNumber(number(song.path))
+                        Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     Text(
                         "${song.artist} · ${durationLabel(song.durationMs)}",
                         style = MaterialTheme.typography.bodySmall,
@@ -151,6 +172,16 @@ private fun AudioList(onPick: (Clip) -> Unit) {
                     )
                 }
             }
+        }
+    }
+}
+
+/** The place of a picked file in the order, or nothing when it isn't picked. */
+@Composable
+private fun PickNumber(number: Int, modifier: Modifier = Modifier) {
+    if (number > 0) {
+        Box(modifier.size(22.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
+            Text("$number", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall)
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.avesdrop.suite.feature.workspace
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -18,89 +19,96 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Workspace > Photo: pick a photo, then edit it. One edit is kept in storage until it is saved or discarded. */
+/** Picks the photo of a new photo project. */
 @Composable
-internal fun PhotoEditorPage(incoming: String?, onIncomingHandled: () -> Unit, onBusy: (Boolean) -> Unit) {
+internal fun PhotoPickerDialog(onPick: (String) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    var edit by remember { mutableStateOf(EditStore.load(context)) }
-    var replaceWith by remember { mutableStateOf<String?>(null) }
-    var reloadTick by remember { mutableIntStateOf(0) }
-    val latest by rememberUpdatedState(edit)
-    LaunchedEffect(edit) {
-        delay(300)
-        withContext(Dispatchers.IO) { EditStore.save(context, edit) }
-    }
-    DisposableEffect(Unit) { onDispose { EditStore.save(context, latest) } }
-
-    /** An edit already in progress on another photo is only replaced after asking. */
-    fun open(path: String) {
-        val current = edit
-        if (current != null && current.path != path && current.isChanged) {
-            replaceWith = path
-        } else if (current == null || current.path != path) {
-            edit = EditRecipe(path = path)
-        }
-    }
-
-    LaunchedEffect(incoming) {
-        if (incoming != null) {
-            open(incoming)
-            onIncomingHandled()
-        }
-    }
-
-    val current = edit
-    if (current == null) {
-        val images by produceState<List<ImageItem>?>(null, reloadTick) { value = withContext(Dispatchers.IO) { loadImages(context) } }
-        Column(Modifier.fillMaxSize()) {
-            Text("Pick a photo to edit", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(16.dp))
-            val list = images
-            when {
-                list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                list.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No images found") }
-                else -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(110.dp),
-                    modifier = Modifier.fillMaxSize(),
-                    state = rememberKeptGridState("workspace:photos"),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    items(list, key = { it.path }) { image ->
-                        ImageThumb(image, Modifier.aspectRatio(1f).clickable { open(image.path) })
+    val images by produceState<List<ImageItem>?>(null) { value = withContext(Dispatchers.IO) { loadImages(context) } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Pick a photo") },
+        text = {
+            Box(Modifier.fillMaxWidth().height(420.dp), contentAlignment = Alignment.Center) {
+                val list = images
+                when {
+                    list == null -> CircularProgressIndicator()
+                    list.isEmpty() -> Text("No images found")
+                    else -> LazyVerticalGrid(
+                        columns = GridCells.Adaptive(80.dp),
+                        modifier = Modifier.fillMaxSize(),
+                        state = rememberKeptGridState("workspace:photos"),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(list, key = { it.path }) { image ->
+                            ImageThumb(image, Modifier.aspectRatio(1f).clickable { onPick(image.path) })
+                        }
                     }
                 }
             }
-        }
-    } else {
-        key(current.path) {
-            EditorScreen(
-                path = current.path,
-                recipe = current,
-                onRecipe = { edit = it },
-                onSaved = { output ->
-                    edit = null
-                    val message = if (output.overwritten) "Original replaced" else "Saved ${output.file.name}"
-                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                },
-                onDiscard = { edit = null },
-                onLibraryChanged = { reloadTick++ },
-                onBusy = onBusy,
-            )
-        }
-    }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
 
-    replaceWith?.let { next ->
-        AlertDialog(
-            onDismissRequest = { replaceWith = null },
-            title = { Text("Replace the edit in progress?") },
-            text = { Text("You are editing ${edit?.let { File(it.path).name } ?: "another photo"}. Starting a new edit throws that progress away.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    replaceWith = null
-                    edit = EditRecipe(path = next)
-                }) { Text("Replace") }
-            },
-            dismissButton = { TextButton(onClick = { replaceWith = null }) { Text("Keep it") } },
-        )
+/** A photo project: the photo editor, keeping its edit in the project as you work. */
+@Composable
+internal fun PhotoEditorPage(
+    saved: SavedProject,
+    store: ProjectStore,
+    onClose: () -> Unit,
+    onKept: () -> Unit,
+    onBusy: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    var edit by remember { mutableStateOf(runCatching { decodeRecipe(saved.data) }.getOrNull()) }
+    var saving by remember { mutableStateOf(false) }
+    var deleted by remember { mutableStateOf(false) }
+    val latest by rememberUpdatedState(edit)
+    LaunchedEffect(edit) {
+        delay(300)
+        val recipe = edit ?: return@LaunchedEffect
+        withContext(Dispatchers.IO) { store.save(saved.id, recipe.toJson()) }
     }
+    DisposableEffect(Unit) {
+        onDispose { if (!deleted) latest?.let { store.save(saved.id, it.toJson()) } }
+    }
+    BackHandler { if (!saving) onClose() }
+
+    val current = edit
+    if (current == null || !File(current.path).isFile) {
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("The photo of this project is no longer there.")
+            TextButton(onClick = onClose) { Text("Close") }
+        }
+        return
+    }
+    EditorScreen(
+        path = current.path,
+        recipe = current,
+        onRecipe = { edit = it },
+        onSaved = { output ->
+            val message = if (output.overwritten) "Original replaced" else "Saved ${output.file.name}"
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            // Once the original is replaced, applying the same edit again would double it.
+            val kept = if (output.overwritten) EditRecipe(path = current.path) else current
+            edit = kept
+            store.save(saved.id, kept.toJson())
+            store.markExported(saved.id)
+            onKept()
+            onClose()
+        },
+        onDiscard = {
+            deleted = true
+            store.delete(saved.id)
+            onClose()
+        },
+        onClose = { if (!saving) onClose() },
+        onLibraryChanged = {},
+        onBusy = {
+            saving = it
+            onBusy(it)
+        },
+    )
 }

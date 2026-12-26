@@ -27,11 +27,14 @@ class WorkspaceActivity : ComponentActivity() {
 
     private var hasAccess by mutableStateOf(false)
     private var openRequest by mutableStateOf<String?>(null)
+    private var openId by mutableStateOf<String?>(null) // the project being edited; null shows the project list
+    private var busy = false // an export or a save is running
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) openRequest = intent.getStringExtra(EXTRA_OPEN_PATH)
+        openId = savedInstanceState?.getString(KEY_OPEN_ID)
         setContent {
             SuiteTheme {
                 WorkspaceScreen(
@@ -39,6 +42,9 @@ class WorkspaceActivity : ComponentActivity() {
                     onRequestAccess = { requestAllFilesAccess() },
                     openRequest = openRequest,
                     onOpenRequestHandled = { openRequest = null },
+                    openId = openId,
+                    onOpen = { openId = it },
+                    onBusy = { busy = it },
                 )
             }
         }
@@ -46,11 +52,25 @@ class WorkspaceActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.getStringExtra(EXTRA_OPEN_PATH)?.let { openRequest = it }
+        val path = intent.getStringExtra(EXTRA_OPEN_PATH)
+        if (path != null) {
+            openRequest = path
+        } else if (!busy) {
+            openId = null // opened afresh from the home screen: start at the projects
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_OPEN_ID, openId)
     }
 
     override fun onResume() {
         super.onResume()
         hasAccess = canManageAllFiles()
+    }
+
+    private companion object {
+        const val KEY_OPEN_ID = "open_project"
     }
 }

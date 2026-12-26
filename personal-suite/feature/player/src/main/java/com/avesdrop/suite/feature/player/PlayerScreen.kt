@@ -55,7 +55,7 @@ internal fun PlayerScreen(
     if (hasAccess) {
         PlayerShell(onAllTabsClosed, openRequest, onOpenRequestHandled)
     } else {
-        AllFilesAccessScreen("Media Player", onRequestAccess)
+        AllFilesAccessScreen("Videos", onRequestAccess)
     }
 }
 

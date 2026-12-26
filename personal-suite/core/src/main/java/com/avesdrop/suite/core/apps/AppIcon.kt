@@ -8,6 +8,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.Rect
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.BitmapFactory
 import android.content.Context
@@ -84,7 +87,7 @@ private fun loadIcon(context: Context, item: LauncherItem, px: Int): ImageBitmap
     return shapedBitmap(drawable, px)
 }
 
-/** Fills a square with [drawable], ignoring the phone maker's own icon mask. */
+/** Fills a square with [drawable] edge to edge, ignoring the phone maker's own icon mask. */
 fun shapedBitmap(drawable: Drawable, px: Int): ImageBitmap {
     val bitmap = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
@@ -95,12 +98,65 @@ fun shapedBitmap(drawable: Drawable, px: Int): ImageBitmap {
             layer.setBounds(-bleed, -bleed, px + bleed, px + bleed)
             layer.draw(canvas)
         }
+        // A see-through background would leave the shape empty.
+        canvas.drawColor(PLAIN_BACKING, PorterDuff.Mode.DST_OVER)
     } else {
-        // Old-style icons have their own outline: put them on a plain backing so they fill the shape too.
-        canvas.drawColor(Color.rgb(236, 236, 240))
-        val inset = px * 14 / 100
-        drawable.setBounds(inset, inset, px - inset, px - inset)
-        drawable.draw(canvas)
+        drawFilling(drawable, canvas, px)
     }
     return bitmap.asImageBitmap()
+}
+
+private val PLAIN_BACKING = Color.rgb(236, 236, 240)
+
+/**
+ * Old-style icons come with their own outline and margins: the margins are cut off so the picture reaches the edges,
+ * and what its outline leaves open is filled with the colour found just inside it.
+ */
+private fun drawFilling(drawable: Drawable, canvas: Canvas, px: Int) {
+    val drawn = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+    drawable.setBounds(0, 0, px, px)
+    drawable.draw(Canvas(drawn))
+    val pixels = IntArray(px * px)
+    drawn.getPixels(pixels, 0, px, 0, 0, px, px)
+    var left = px
+    var top = px
+    var right = -1
+    var bottom = -1
+    for (y in 0 until px) {
+        for (x in 0 until px) {
+            // Soft shadows don't count as part of the icon.
+            if (Color.alpha(pixels[y * px + x]) > 128) {
+                left = minOf(left, x)
+                top = minOf(top, y)
+                right = maxOf(right, x)
+                bottom = maxOf(bottom, y)
+            }
+        }
+    }
+    if (right < left || bottom < top) {
+        canvas.drawColor(PLAIN_BACKING)
+        return
+    }
+    canvas.drawColor(edgeColor(pixels, px, left, top, right, bottom))
+    // A square cut around the picture's middle, as large as its longer side, so nothing is stretched or lost.
+    val side = maxOf(right - left, bottom - top) + 1
+    val x = (left + right + 1 - side) / 2
+    val y = (top + bottom + 1 - side) / 2
+    canvas.drawBitmap(drawn, Rect(x, y, x + side, y + side), Rect(0, 0, px, px), Paint(Paint.FILTER_BITMAP_FLAG))
+}
+
+/** The average of the solid pixels a little way in from the middle of each side. */
+private fun edgeColor(pixels: IntArray, px: Int, left: Int, top: Int, right: Int, bottom: Int): Int {
+    val inX = (right - left) / 12
+    val inY = (bottom - top) / 12
+    val middleX = (left + right) / 2
+    val middleY = (top + bottom) / 2
+    val samples = listOf(
+        pixels[middleY * px + left + inX],
+        pixels[middleY * px + right - inX],
+        pixels[(top + inY) * px + middleX],
+        pixels[(bottom - inY) * px + middleX],
+    ).filter { Color.alpha(it) > 128 }
+    if (samples.isEmpty()) return PLAIN_BACKING
+    return Color.rgb(samples.sumOf { Color.red(it) } / samples.size, samples.sumOf { Color.green(it) } / samples.size, samples.sumOf { Color.blue(it) } / samples.size)
 }

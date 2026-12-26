@@ -71,8 +71,72 @@ internal fun fadeGain(at: Long, length: Long, fadeIn: Long, fadeOut: Long): Floa
     return gain.coerceIn(0f, 1f)
 }
 
-/** The whole timeline: the main track and the sounds under it. */
-internal data class Project(val clips: List<Clip> = emptyList(), val layers: List<AudioLayer> = emptyList())
+/** The picture shapes a project can be set to; "" keeps the shape of the first clip. */
+internal val RATIOS = listOf("", "9:16", "16:9", "1:1", "4:5", "4:3", "3:4")
+
+/** The export sizes, as the length of the picture's shorter side. */
+internal val RESOLUTIONS = listOf(480, 720, 1080, 2160)
+
+/** The whole video or audio project: the main track, the sounds under it, and how it is shown and exported. */
+internal data class Project(
+    val clips: List<Clip> = emptyList(),
+    val layers: List<AudioLayer> = emptyList(),
+    val muted: Boolean = false, // the main clips' own sound is off
+    val ratio: String = "",
+    val resolution: Int = 1080,
+    val coverPath: String = "", // the picture chosen for the project list; "" uses the first clip
+    val coverMs: Long = 0L,
+) {
+    /** Muting is for the sound of videos; a sound-only project has nothing else to hear. */
+    val silenced: Boolean get() = muted && !clips.isAudioOnly
+}
+
+/** The picture (file and time in it) that stands for the project, or null when there is nothing to show. */
+internal fun Project.cover(): Pair<String, Long>? {
+    if (coverPath.isNotEmpty()) return coverPath to coverMs
+    val first = clips.firstOrNull { it.kind != ClipKind.Audio } ?: return null
+    return first.path to if (first.kind == ClipKind.Image) 0L else first.startMs
+}
+
+/**
+ * Adds what was picked, in the order it was picked. Pictures go on the end of the main track (starting a new one if it
+ * held only sound). Sound goes on the main track of a sound-only project, and otherwise on the Music track from
+ * [playheadMs]. Returns the new project and how many sounds found no room.
+ */
+internal fun Project.adding(picked: List<Clip>, playheadMs: Long): Pair<Project, Int> {
+    val visuals = picked.filter { it.kind != ClipKind.Audio }
+    val sounds = picked.filter { it.kind == ClipKind.Audio }
+    var result = this
+    if (visuals.isNotEmpty()) {
+        result = if (result.clips.isAudioOnly) {
+            result.copy(clips = visuals, layers = emptyList())
+        } else {
+            result.copy(clips = result.clips + visuals)
+        }
+    }
+    if (visuals.isEmpty() && result.clips.accepts(ClipKind.Audio)) {
+        return result.copy(clips = result.clips + sounds) to 0
+    }
+    return result.addingLayers(sounds, Lane.Music, playheadMs)
+}
+
+/** Puts [sounds] one after the other on [lane], from [fromMs]. */
+internal fun Project.addingLayers(sounds: List<Clip>, lane: Lane, fromMs: Long): Pair<Project, Int> {
+    val total = clips.totalMs()
+    var layers = layers
+    var from = fromMs
+    var dropped = 0
+    sounds.forEach { clip ->
+        val at = layers.freeSpot(lane, from, total)
+        if (at == null) {
+            dropped++
+        } else {
+            layers = layers + AudioLayer(clip.id, clip.path, clip.name, clip.sourceDurationMs, clip.startMs, clip.endMs, at, lane)
+            from = at + (clip.endMs - clip.startMs)
+        }
+    }
+    return copy(layers = layers) to dropped
+}
 
 internal fun Project.encode(): String {
     val array = JSONArray()
@@ -85,7 +149,11 @@ internal fun Project.encode(): String {
                 .put("fadeIn", l.fadeInMs).put("fadeOut", l.fadeOutMs),
         )
     }
-    return JSONObject().put("clips", clips.encode()).put("layers", array).toString()
+    return JSONObject()
+        .put("clips", clips.encode()).put("layers", array)
+        .put("muted", muted).put("ratio", ratio).put("resolution", resolution)
+        .put("cover", coverPath).put("coverMs", coverMs)
+        .toString()
 }
 
 internal fun decodeProject(json: String): Project = try {
@@ -102,7 +170,15 @@ internal fun decodeProject(json: String): Project = try {
             fadeInMs = o.optLong("fadeIn"), fadeOutMs = o.optLong("fadeOut"),
         )
     }
-    Project(decodeClips(root.getString("clips")), layers)
+    Project(
+        clips = decodeClips(root.getString("clips")),
+        layers = layers,
+        muted = root.optBoolean("muted"),
+        ratio = root.optString("ratio"),
+        resolution = root.optInt("resolution", 1080),
+        coverPath = root.optString("cover"),
+        coverMs = root.optLong("coverMs"),
+    )
 } catch (e: Exception) {
     Project()
 }

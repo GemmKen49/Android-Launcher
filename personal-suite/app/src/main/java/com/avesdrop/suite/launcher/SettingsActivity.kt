@@ -162,7 +162,7 @@ private enum class SettingsTab(val label: String) {
     General("General"),
     Launcher("Launcher"),
     File("File"),
-    Gallery("Gallery"),
+    Gallery("Images"),
     Media("Media"),
     Document("Document"),
     Terminal("Terminal"),
@@ -1145,7 +1145,7 @@ private fun FilePage() {
         }
         item {
             Text(
-                text = "A single tap highlights a file; a double tap opens it (images in the Gallery, text in the editor) " +
+                text = "A single tap highlights a file; a double tap opens it (images in Images, text in the editor) " +
                     "or asks which app to use. Folders open with a single tap.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

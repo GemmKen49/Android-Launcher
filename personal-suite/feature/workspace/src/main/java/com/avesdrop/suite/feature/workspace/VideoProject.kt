@@ -42,6 +42,18 @@ internal val List<Clip>.isAudioOnly: Boolean get() = isNotEmpty() && all { it.ki
 /** The main track holds either sound or pictures; sound under pictures goes on the Music or Voice track. */
 internal fun List<Clip>.accepts(kind: ClipKind): Boolean = isEmpty() || (kind == ClipKind.Audio) == isAudioOnly
 
+internal data class FrameSize(val width: Int, val height: Int)
+
+/** A picture of the shape [width]:[height] whose shorter side is [shortSide], with the even sides encoders need. */
+internal fun frameSize(width: Int, height: Int, shortSide: Int): FrameSize {
+    val long = maxOf(width, height).toFloat()
+    val short = minOf(width, height).toFloat()
+    // Very wide shapes are scaled down so the long side stays within what encoders accept.
+    val scale = minOf(shortSide / short, 3840f / long)
+    fun even(side: Int) = ((side * scale).toInt() / 2 * 2).coerceAtLeast(2)
+    return FrameSize(even(width), even(height))
+}
+
 /** A trim or cut of one audio file, which can be saved without re-encoding the sound. */
 internal data class SimpleCut(val startMs: Long, val endMs: Long, val keepSelection: Boolean)
 
@@ -99,6 +111,16 @@ internal fun decodeClips(json: String): List<Clip> = try {
     }
 } catch (e: Exception) {
     emptyList()
+}
+
+/** "00:07", or "1:02:03" from an hour up. */
+internal fun timelineClock(ms: Long): String {
+    val total = ms.coerceAtLeast(0) / 1000
+    return if (total >= 3600) {
+        String.format(Locale.US, "%d:%02d:%02d", total / 3600, total % 3600 / 60, total % 60)
+    } else {
+        String.format(Locale.US, "%02d:%02d", total / 60, total % 60)
+    }
 }
 
 /** "1:02.3" */

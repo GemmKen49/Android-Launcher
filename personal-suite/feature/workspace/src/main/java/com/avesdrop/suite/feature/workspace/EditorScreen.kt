@@ -50,6 +50,7 @@ import com.avesdrop.suite.core.media.NamePromptDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.res.painterResource
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
@@ -339,6 +340,7 @@ internal fun EditorScreen(
     onRecipe: (EditRecipe) -> Unit,
     onSaved: (CropOutput) -> Unit,
     onDiscard: () -> Unit,
+    onClose: () -> Unit,
     onLibraryChanged: () -> Unit,
     onBusy: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -351,7 +353,7 @@ internal fun EditorScreen(
     Box(modifier.fillMaxSize()) {
         val loaded = preview
         when {
-            loaded != null -> EditorBody(path, loaded, recipe, onRecipe, onSaved, onDiscard, onLibraryChanged, onBusy)
+            loaded != null -> EditorBody(path, loaded, recipe, onRecipe, onSaved, onDiscard, onClose, onLibraryChanged, onBusy)
             loadFailed -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("This photo can't be opened for editing.")
                 TextButton(onClick = onDiscard) { Text("Close") }
@@ -369,6 +371,7 @@ private fun EditorBody(
     onRecipe: (EditRecipe) -> Unit,
     onSaved: (CropOutput) -> Unit,
     onDiscard: () -> Unit,
+    onClose: () -> Unit,
     onLibraryChanged: () -> Unit,
     onBusy: (Boolean) -> Unit,
 ) {
@@ -500,6 +503,9 @@ private fun EditorBody(
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose, enabled = !saving) {
+                Icon(painterResource(com.avesdrop.suite.core.R.drawable.ic_s_close), contentDescription = "Close")
+            }
             TextButton(onClick = { confirmDiscard = true }, enabled = !saving) { Text("Discard") }
             Text(
                 text = File(path).name,
@@ -772,7 +778,7 @@ private fun EditorBody(
         AlertDialog(
             onDismissRequest = { confirmDiscard = false },
             title = { Text("Discard this edit?") },
-            text = { Text("The photo itself isn't changed. Your edits so far are thrown away.") },
+            text = { Text("The photo itself isn't changed. This project and its edits are deleted.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDiscard = false

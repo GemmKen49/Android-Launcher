@@ -82,7 +82,7 @@ fun GalleryScreen(
     if (hasAccess) {
         GalleryContent(resumeTick, openPath, onOpenHandled)
     } else {
-        AllFilesAccessScreen("Gallery", onRequestAccess)
+        AllFilesAccessScreen("Images", onRequestAccess)
     }
 }
 
