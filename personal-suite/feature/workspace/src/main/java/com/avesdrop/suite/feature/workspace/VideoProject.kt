@@ -28,6 +28,10 @@ internal data class Clip(
     val speed: Float = 1f,
     val volume: Float = 1f,
     val kind: ClipKind = ClipKind.Video,
+    val turns: Int = 0, // quarter turns clockwise, after mirroring
+    val mirror: Boolean = false,
+    val crop: CropFractions = CropFractions(0f, 0f, 1f, 1f), // of the upright picture, before mirroring and turning
+    val look: Look = Look(),
 ) {
     /** How long this clip lasts on the timeline (a faster clip is shorter). */
     val timelineMs: Long get() = ((endMs - startMs) / speed).toLong()
@@ -92,7 +96,13 @@ internal fun List<Clip>.encode(): String {
                 .put("id", c.id).put("path", c.path).put("name", c.name)
                 .put("src", c.sourceDurationMs).put("start", c.startMs).put("end", c.endMs)
                 .put("speed", c.speed.toDouble()).put("volume", c.volume.toDouble())
-                .put("kind", c.kind.name),
+                .put("kind", c.kind.name)
+                .put("turns", c.turns).put("mirror", c.mirror)
+                .put("l", c.crop.left.toDouble()).put("t", c.crop.top.toDouble())
+                .put("r", c.crop.right.toDouble()).put("b", c.crop.bottom.toDouble())
+                .put("filter", c.look.filter).put("bright", c.look.brightness.toDouble())
+                .put("contrast", c.look.contrast.toDouble()).put("saturation", c.look.saturation.toDouble())
+                .put("warmth", c.look.warmth.toDouble()),
         )
     }
     return array.toString()
@@ -107,6 +117,15 @@ internal fun decodeClips(json: String): List<Clip> = try {
             sourceDurationMs = o.getLong("src"), startMs = o.getLong("start"), endMs = o.getLong("end"),
             speed = o.optDouble("speed", 1.0).toFloat(), volume = o.optDouble("volume", 1.0).toFloat(),
             kind = ClipKind.entries.firstOrNull { it.name == o.optString("kind") } ?: ClipKind.Video,
+            turns = o.optInt("turns"), mirror = o.optBoolean("mirror"),
+            crop = CropFractions(
+                o.optDouble("l", 0.0).toFloat(), o.optDouble("t", 0.0).toFloat(),
+                o.optDouble("r", 1.0).toFloat(), o.optDouble("b", 1.0).toFloat(),
+            ),
+            look = Look(
+                o.optString("filter"), o.optDouble("bright", 0.0).toFloat(), o.optDouble("contrast", 1.0).toFloat(),
+                o.optDouble("saturation", 1.0).toFloat(), o.optDouble("warmth", 0.0).toFloat(),
+            ),
         )
     }
 } catch (e: Exception) {

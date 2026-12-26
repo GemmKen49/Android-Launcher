@@ -35,14 +35,19 @@ private val decoding = Dispatchers.IO.limitedParallelism(2)
 private fun isImagePath(path: String): Boolean =
     MimeTypeMap.getSingleton().getMimeTypeFromExtension(File(path).extension.lowercase())?.startsWith("image/") == true
 
-private fun decodeFrame(path: String, timeMs: Long): Bitmap? = runCatching {
+/**
+ * A picture of [path], upright, its longer side about [side] pixels. [exact] gives the very frame at [timeMs] of a
+ * video rather than the nearest one that is quick to reach. Blocking.
+ */
+internal fun decodeFrame(path: String, timeMs: Long, side: Int = FRAME_SIDE * 2, exact: Boolean = false): Bitmap? = runCatching {
     if (isImagePath(path)) {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(path))) { decoder, info, _ ->
             val longest = maxOf(info.size.width, info.size.height)
-            if (longest > FRAME_SIDE * 2) {
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            if (longest > side) {
                 decoder.setTargetSize(
-                    (info.size.width * FRAME_SIDE * 2 / longest).coerceAtLeast(1),
-                    (info.size.height * FRAME_SIDE * 2 / longest).coerceAtLeast(1),
+                    (info.size.width * side / longest).coerceAtLeast(1),
+                    (info.size.height * side / longest).coerceAtLeast(1),
                 )
             }
         }
@@ -50,7 +55,8 @@ private fun decodeFrame(path: String, timeMs: Long): Bitmap? = runCatching {
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(path)
-            retriever.getScaledFrameAtTime(timeMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, FRAME_SIDE * 2, FRAME_SIDE * 2)
+            val option = if (exact) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            retriever.getScaledFrameAtTime(timeMs * 1000, option, side, side)
         } finally {
             retriever.release()
         }

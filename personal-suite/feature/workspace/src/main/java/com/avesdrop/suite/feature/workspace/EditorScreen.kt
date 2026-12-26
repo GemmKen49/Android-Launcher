@@ -31,8 +31,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -416,13 +414,7 @@ private fun EditorBody(
     val white = ButtonDefaults.textButtonColors(contentColor = Color.White)
 
     val shown = remember(preview, recipe.turns, recipe.flip) { orient(preview.source, recipe.turns, recipe.flip).asImageBitmap() }
-    val colorFilter = remember(recipe.brightness, recipe.contrast, recipe.saturation) {
-        if (recipe.hasAdjustments) {
-            ColorFilter.colorMatrix(ColorMatrix(adjustMatrix(recipe.brightness, recipe.contrast, recipe.saturation)))
-        } else {
-            null
-        }
-    }
+    val colorFilter = remember(recipe.look) { colorFilterFor(recipe.look) }
 
     fun applyOrientation(newTurns: Int, newFlip: Boolean) {
         val turns = ((newTurns % 4) + 4) % 4
@@ -692,11 +684,20 @@ private fun EditorBody(
                 }
             }
             EditTool.Adjust -> Column(Modifier.padding(horizontal = 16.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Filter.entries.forEach { filter ->
+                        FilterChip(
+                            selected = recipe.filter == filter.id,
+                            onClick = { latestOnRecipe(latest.copy(filter = filter.id)) },
+                            label = { Text(filter.label) },
+                        )
+                    }
+                }
                 LabeledSlider("Brightness", recipe.brightness, -1f..1f) { latestOnRecipe(latest.copy(brightness = it)) }
                 LabeledSlider("Contrast", recipe.contrast, 0.5f..1.5f) { latestOnRecipe(latest.copy(contrast = it)) }
                 LabeledSlider("Saturation", recipe.saturation, 0f..2f) { latestOnRecipe(latest.copy(saturation = it)) }
                 TextButton(
-                    onClick = { latestOnRecipe(latest.copy(brightness = 0f, contrast = 1f, saturation = 1f)) },
+                    onClick = { latestOnRecipe(latest.copy(brightness = 0f, contrast = 1f, saturation = 1f, filter = "")) },
                     enabled = recipe.hasAdjustments,
                 ) { Text("Reset colors") }
             }

@@ -26,10 +26,12 @@ internal data class EditRecipe(
     val brightness: Float = 0f, // -1..1
     val contrast: Float = 1f, // 0.5..1.5
     val saturation: Float = 1f, // 0..2
+    val filter: String = "", // see Filter
     val strokes: List<InkStroke> = emptyList(),
     val texts: List<TextNote> = emptyList(),
 ) {
-    val hasAdjustments: Boolean get() = brightness != 0f || contrast != 1f || saturation != 1f
+    val look: Look get() = Look(filter, brightness, contrast, saturation)
+    val hasAdjustments: Boolean get() = !look.isPlain
     val hasAnnotations: Boolean get() = strokes.isNotEmpty() || texts.isNotEmpty()
 
     /** True once something was changed, so replacing this edit by another one should ask first. */
@@ -72,6 +74,7 @@ internal fun EditRecipe.toJson(): String {
         .put("brightness", brightness.toDouble())
         .put("contrast", contrast.toDouble())
         .put("saturation", saturation.toDouble())
+        .put("filter", filter)
         .put("strokes", strokeArray)
         .put("texts", textArray)
         .toString()
@@ -109,6 +112,7 @@ internal fun decodeRecipe(json: String): EditRecipe {
         brightness = o.getDouble("brightness").toFloat(),
         contrast = o.getDouble("contrast").toFloat(),
         saturation = o.getDouble("saturation").toFloat(),
+        filter = o.optString("filter"),
         strokes = strokes,
         texts = texts,
     )
@@ -153,22 +157,6 @@ internal fun mapToSource(u: Float, v: Float, turns: Int, flip: Boolean): Pair<Fl
         3 -> Pair(1f - v, unflipped)
         else -> Pair(unflipped, v)
     }
-}
-
-/** A 4x5 color matrix for brightness, contrast (around mid-gray) and saturation. */
-internal fun adjustMatrix(brightness: Float, contrast: Float, saturation: Float): FloatArray {
-    val s = saturation
-    val lr = 0.213f
-    val lg = 0.715f
-    val lb = 0.072f
-    val c = contrast
-    val shift = ((0.5f - 0.5f * c) + brightness) * 255f
-    return floatArrayOf(
-        c * (lr * (1 - s) + s), c * (lg * (1 - s)), c * (lb * (1 - s)), 0f, shift,
-        c * (lr * (1 - s)), c * (lg * (1 - s) + s), c * (lb * (1 - s)), 0f, shift,
-        c * (lr * (1 - s)), c * (lg * (1 - s)), c * (lb * (1 - s) + s), 0f, shift,
-        0f, 0f, 0f, 1f, 0f,
-    )
 }
 
 /**

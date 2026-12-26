@@ -15,13 +15,17 @@ import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.GainProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Crop
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.RgbMatrix
+import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import java.io.File
+import kotlin.math.roundToInt
 
 private const val IMAGE_FRAME_RATE = 30
 
@@ -67,8 +71,11 @@ private fun pictureSize(clip: Clip): FrameSize? = runCatching {
 internal fun outputSize(clips: List<Clip>, ratio: String, resolution: Int): FrameSize? {
     val first = clips.firstOrNull { it.kind != ClipKind.Audio } ?: return null
     val parts = ratio.split(':').mapNotNull { it.toIntOrNull() }
-    val shape = if (parts.size == 2) FrameSize(parts[0], parts[1]) else pictureSize(first) ?: return null
-    return frameSize(shape.width, shape.height, resolution)
+    if (parts.size == 2) return frameSize(parts[0], parts[1], resolution)
+    // The first clip's shape as it is after its crop and turn.
+    val source = pictureSize(first) ?: return null
+    val (width, height) = shownSize(source.width.toFloat(), source.height.toFloat(), first)
+    return frameSize(width.roundToInt().coerceAtLeast(2), height.roundToInt().coerceAtLeast(2), resolution)
 }
 
 private fun volumeProcessor(volume: Float): AudioProcessor = ChannelMixingAudioProcessor().apply {
@@ -135,6 +142,23 @@ internal fun buildComposition(clips: List<Clip>, layers: List<AudioLayer>, size:
             video += SpeedChangeEffect(clip.speed)
         }
         if (clip.volume != 1f) audio += volumeProcessor(clip.volume)
+        if (size != null) {
+            // In the order the preview does them; all before the fitting, so black bars stay black.
+            if (clip.crop != FULL_CROP) {
+                val c = clip.crop
+                video += Crop(2 * c.left - 1, 2 * c.right - 1, 1 - 2 * c.bottom, 1 - 2 * c.top)
+            }
+            if (clip.turns != 0 || clip.mirror) {
+                video += ScaleAndRotateTransformation.Builder()
+                    .setScale(if (clip.mirror) -1f else 1f, 1f)
+                    .setRotationDegrees(-90f * clip.turns) // Media3 turns counterclockwise
+                    .build()
+            }
+            if (!clip.look.isPlain) {
+                val colors = glColorMatrix(lookMatrix(clip.look))
+                video += RgbMatrix { _, _ -> colors }
+            }
+        }
         if (size != null) video += Presentation.createForWidthAndHeight(size.width, size.height, Presentation.LAYOUT_SCALE_TO_FIT)
 
         val builder = EditedMediaItem.Builder(clip.toMediaItem())

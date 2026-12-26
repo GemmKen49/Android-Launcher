@@ -93,6 +93,19 @@ internal class ProjectStore(context: Context) {
 
     fun delete(id: String) {
         file(id).delete()
+        removeUnusedFrames()
+    }
+
+    /** Where freeze frames are kept: pictures of our own, unlike everything else a project refers to. */
+    fun newFrameFile(): File = File(File(filesDir, "workspace_frames").apply { mkdirs() }, "frame_${System.nanoTime()}.jpg")
+
+    private fun removeUnusedFrames() {
+        val frames = File(filesDir, "workspace_frames").listFiles().orEmpty()
+        if (frames.isEmpty()) return
+        val texts = folder.listFiles { f -> f.extension == "json" }.orEmpty().map { runCatching { it.readText() }.getOrNull() }
+        // A project that can't be read might use any of them, so then nothing is removed.
+        if (texts.any { it == null }) return
+        frames.forEach { frame -> if (texts.none { it!!.contains(frame.name) }) frame.delete() }
     }
 
     /** The one photo edit that was kept before there were projects becomes a project of its own. */

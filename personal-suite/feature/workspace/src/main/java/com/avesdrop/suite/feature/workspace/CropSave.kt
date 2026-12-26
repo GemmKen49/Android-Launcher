@@ -141,7 +141,7 @@ private fun adjustColors(source: Bitmap, recipe: EditRecipe): Bitmap {
     if (!recipe.hasAdjustments) return source
     val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
     val paint = Paint().apply {
-        colorFilter = ColorMatrixColorFilter(adjustMatrix(recipe.brightness, recipe.contrast, recipe.saturation))
+        colorFilter = ColorMatrixColorFilter(lookMatrix(recipe.look))
     }
     Canvas(out).drawBitmap(source, 0f, 0f, paint)
     return out

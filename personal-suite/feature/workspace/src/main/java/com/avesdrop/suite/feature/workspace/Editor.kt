@@ -2,6 +2,8 @@
 
 package com.avesdrop.suite.feature.workspace
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.os.Environment
 import android.widget.Toast
@@ -20,7 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.avesdrop.suite.core.R as CoreR
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -31,7 +33,6 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -67,8 +68,22 @@ private fun editedCopy(base: File, extension: String): File {
 internal fun speedLabel(speed: Float): String =
     (if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()) + "×"
 
+private fun hasSound(path: String): Boolean {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(path)
+        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != null
+    } catch (e: Exception) {
+        false
+    } finally {
+        retriever.release()
+    }
+}
+
 /** Which buttons the bar at the bottom shows when no sound is selected. */
 private enum class Menu { Root, Edit, Audio, Ratio }
+
+private enum class Panel { Filters, Adjust }
 
 /**
  * The editor of a video or audio project: preview on top, then the timeline (one main track of video, pictures or
@@ -79,6 +94,7 @@ private enum class Menu { Root, Edit, Audio, Ratio }
 @Composable
 internal fun EditorPage(
     initial: String,
+    newFrameFile: () -> File,
     onSave: (String) -> Unit,
     onExported: (String) -> Unit,
     onClose: () -> Unit,
@@ -106,6 +122,12 @@ internal fun EditorPage(
     var menu by remember { mutableStateOf(Menu.Root) }
     var fullscreen by remember { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
+    // The filter or adjust panel: which clip it is changing, and the colors being tried out.
+    var panel by remember { mutableStateOf<Panel?>(null) }
+    var panelClip by remember { mutableStateOf(0L) }
+    var draft by remember { mutableStateOf(Look()) }
+    var cropping by remember { mutableStateOf(false) }
+    var replacing by remember { mutableStateOf<Long?>(null) } // the clip another file will take the place of
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }
     // The newest text of the project, saved shortly after each change and again when the editor closes.
     val latestJson by rememberUpdatedState(json)
@@ -129,7 +151,15 @@ internal fun EditorPage(
 
     val exo = remember { ExoPlayer.Builder(context).build() }
     // One more preview player for each extra track, and which part of which file each has loaded.
-    val lanePlayers = remember { Lane.entries.associateWith { ExoPlayer.Builder(context).build() } }
+    val lanePlayers = remember {
+        Lane.entries.associateWith {
+            ExoPlayer.Builder(context).build().also { player ->
+                // These tracks are only heard; a sound taken from a video must not decode its pictures.
+                player.trackSelectionParameters =
+                    player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
+            }
+        }
+    }
     val loaded = remember { mutableMapOf<Lane, String>() }
     DisposableEffect(exo) {
         onDispose {
@@ -349,6 +379,95 @@ internal fun EditorPage(
         commit(clips.toMutableList().also { it[at.index] = updated }, newTime(old, updated))
     }
 
+    fun updateClip(id: Long, change: (Clip) -> Clip) {
+        commit(decodeProject(json).clips.map { if (it.id == id) change(it) else it })
+    }
+
+    fun duplicateClip() {
+        val at = located ?: return
+        val copy = clips[at.index].copy(id = System.nanoTime())
+        commit(clips.toMutableList().also { it.add(at.index + 1, copy) }, at.clipStartMs + clips[at.index].timelineMs)
+    }
+
+    /** Holds the frame under the playhead as a picture, put into the clip at that point. */
+    fun freezeFrame() {
+        val at = located ?: return
+        val clip = clips[at.index]
+        val point = clip.startMs + at.offsetMs
+        if (exo.isPlaying) exo.pause()
+        preparing = true
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bitmap = requireNotNull(decodeFrame(clip.path, point, 3840, exact = true))
+                    val file = newFrameFile()
+                    file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+                    file
+                }.getOrNull()
+            }
+            preparing = false
+            if (saved == null) {
+                toast("Couldn't take that frame")
+                return@launch
+            }
+            val still = Clip(
+                System.nanoTime(), saved.path, "Freeze frame", IMAGE_MAX_MS, 0L, IMAGE_DEFAULT_MS, kind = ClipKind.Image,
+                turns = clip.turns, mirror = clip.mirror, crop = clip.crop, look = clip.look,
+            )
+            val list = decodeProject(json).clips
+            val index = list.indexOfFirst { it.id == clip.id }
+            if (index >= 0) commit(list.insertingAt(index, point, still))
+        }
+    }
+
+    fun extractSound() {
+        val at = located ?: return
+        val clip = clips[at.index]
+        if (clip.speed != 1f) {
+            toast("Set the clip's speed to 1× before taking its sound out")
+            return
+        }
+        if (clip.volume == 0f) {
+            toast("This clip is already silent")
+            return
+        }
+        scope.launch {
+            val hasSound = withContext(Dispatchers.IO) { hasSound(clip.path) }
+            if (!hasSound) {
+                toast("This video has no sound")
+                return@launch
+            }
+            val now = decodeProject(json)
+            val index = now.clips.indexOfFirst { it.id == clip.id }
+            if (index < 0) return@launch
+            val id = System.nanoTime()
+            val new = now.extractingSound(index, id)
+            if (new == null) {
+                toast("Both sound tracks are in use there")
+            } else {
+                save(new)
+                selectedId = id
+            }
+        }
+    }
+
+    fun openPanel(which: Panel) {
+        val clip = current ?: return
+        if (exo.isPlaying) exo.pause()
+        panelClip = clip.id
+        draft = clip.look
+        panel = which
+    }
+
+    fun applyLook(toAll: Boolean) {
+        val look = draft
+        val id = panelClip
+        panel = null
+        val list = decodeProject(json).clips
+        val new = list.map { if (it.kind != ClipKind.Audio && (toAll || it.id == id)) it.copy(look = look) else it }
+        if (new != list) commit(new)
+    }
+
     fun undo() {
         val previous = undoStack.lastOrNull() ?: return
         if (exo.isPlaying) exo.pause()
@@ -511,6 +630,7 @@ internal fun EditorPage(
 
     BackHandler {
         when {
+            panel != null -> panel = null
             fullscreen -> fullscreen = false
             selectedId != null -> selectedId = null
             menu != Menu.Root -> menu = Menu.Root
@@ -540,19 +660,11 @@ internal fun EditorPage(
                         WaveStrip(it.path, it.sourceDurationMs, it.startMs, it.endMs, Modifier.fillMaxWidth().height(96.dp).padding(top = 16.dp))
                     }
                 }
-                else -> {
+                current != null -> {
                     val ratio = shape?.let { it.width.toFloat() / it.height }
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                useController = false
-                                this.player = exo
-                                setBackgroundColor(android.graphics.Color.BLACK)
-                            }
-                        },
-                        update = { view -> view.keepScreenOn = playing },
-                        modifier = if (ratio != null) Modifier.aspectRatio(ratio) else Modifier.fillMaxSize(),
-                    )
+                    // While the panel is open its clip shows the colors being tried.
+                    val shown = if (panel != null && current.id == panelClip) current.copy(look = draft) else current
+                    ClipPreview(exo, shown, playing, if (ratio != null) Modifier.aspectRatio(ratio) else Modifier.fillMaxSize())
                 }
             }
         }
@@ -570,7 +682,14 @@ internal fun EditorPage(
             onFullscreen = { fullscreen = !fullscreen },
         )
 
-        if (!fullscreen) {
+        val panelTarget = clips.firstOrNull { it.id == panelClip }
+        if (!fullscreen && panel != null && panelTarget != null) {
+            if (panel == Panel.Filters) {
+                FilterPanel(panelTarget, draft, { draft = it }, { panel = null }, { applyLook(true) }, { applyLook(false) })
+            } else {
+                AdjustPanel(draft, { draft = it }, { panel = null }, { applyLook(true) }, { applyLook(false) })
+            }
+        } else if (!fullscreen) {
             Timeline(
                 state = TimelineState(
                     project = project,
@@ -621,20 +740,36 @@ internal fun EditorPage(
                     Tool("Fade", R.drawable.ic_ws_fade) { askFade = true },
                     Tool("Delete", CoreR.drawable.ic_s_delete) { commitLayers(layers.filterNot { it.id == selected.id }) },
                 )
-                menu == Menu.Edit -> listOfNotNull(
-                    Tool("Split", R.drawable.ic_ws_split, hasClip) { split() },
-                    Tool("Cut before", R.drawable.ic_ws_cut_before, hasClip) { cutBefore() },
-                    Tool("Cut after", R.drawable.ic_ws_cut_after, hasClip) { cutAfter() },
-                    if (current?.kind == ClipKind.Image) {
-                        Tool("Length", R.drawable.ic_ws_length) { askLength = true }
-                    } else {
-                        Tool("Speed", R.drawable.ic_ws_speed, hasClip) { askSpeed = true }
-                    },
-                    Tool("Volume", R.drawable.ic_ws_volume, hasClip && current?.kind != ClipKind.Image) { askVolume = true },
-                    Tool("Move left", CoreR.drawable.ic_s_prev, hasClip && (located?.index ?: 0) > 0) { move(-1) },
-                    Tool("Move right", CoreR.drawable.ic_s_next, hasClip && (located?.index ?: 0) < clips.lastIndex) { move(1) },
-                    Tool("Delete", CoreR.drawable.ic_s_delete, hasClip) { deleteClip() },
-                )
+                menu == Menu.Edit -> {
+                    val visualClip = hasClip && current?.kind != ClipKind.Audio
+                    val video = hasClip && current?.kind == ClipKind.Video
+                    listOfNotNull(
+                        Tool("Split", R.drawable.ic_ws_split, hasClip) { split() },
+                        Tool("Cut before", R.drawable.ic_ws_cut_before, hasClip) { cutBefore() },
+                        Tool("Cut after", R.drawable.ic_ws_cut_after, hasClip) { cutAfter() },
+                        if (current?.kind == ClipKind.Image) {
+                            Tool("Length", R.drawable.ic_ws_length) { askLength = true }
+                        } else {
+                            Tool("Speed", R.drawable.ic_ws_speed, hasClip) { askSpeed = true }
+                        },
+                        Tool("Volume", R.drawable.ic_ws_volume, hasClip && current?.kind != ClipKind.Image) { askVolume = true },
+                        Tool("Filters", R.drawable.ic_ws_filter, visualClip) { openPanel(Panel.Filters) },
+                        Tool("Adjust", R.drawable.ic_ws_adjust, visualClip) { openPanel(Panel.Adjust) },
+                        Tool("Crop", R.drawable.ic_ws_crop, visualClip) {
+                            if (exo.isPlaying) exo.pause()
+                            cropping = true
+                        },
+                        Tool("Rotate", R.drawable.ic_ws_rotate, visualClip) { current?.let { c -> updateClip(c.id) { it.rotated() } } },
+                        Tool("Mirror", R.drawable.ic_ws_mirror, visualClip) { current?.let { c -> updateClip(c.id) { it.mirrored() } } },
+                        Tool("Duplicate", CoreR.drawable.ic_s_copy, hasClip) { duplicateClip() },
+                        Tool("Replace", R.drawable.ic_ws_replace, hasClip) { replacing = current?.id },
+                        Tool("Freeze", R.drawable.ic_ws_freeze, video) { freezeFrame() },
+                        Tool("Extract audio", R.drawable.ic_ws_music, video) { extractSound() },
+                        Tool("Move left", CoreR.drawable.ic_s_prev, hasClip && (located?.index ?: 0) > 0) { move(-1) },
+                        Tool("Move right", CoreR.drawable.ic_s_next, hasClip && (located?.index ?: 0) < clips.lastIndex) { move(1) },
+                        Tool("Delete", CoreR.drawable.ic_s_delete, hasClip) { deleteClip() },
+                    )
+                }
                 menu == Menu.Audio -> Lane.entries.map { lane ->
                     Tool("Add ${lane.name.lowercase()}", if (lane == Lane.Music) R.drawable.ic_ws_music else R.drawable.ic_ws_voice, hasClip) {
                         pick(lane)
@@ -689,6 +824,37 @@ internal fun EditorPage(
         )
     }
 
+    if (cropping && current != null) {
+        CropDialog(
+            clip = current,
+            timeMs = if (current.kind == ClipKind.Image) 0L else current.startMs + (located?.offsetMs ?: 0L),
+            onDismiss = { cropping = false },
+            onApply = { cropped ->
+                cropping = false
+                updateClip(cropped.id) { cropped }
+            },
+        )
+    }
+
+    replacing?.let { id ->
+        val old = clips.firstOrNull { it.id == id }
+        if (old != null) {
+            var kind by remember(id) { mutableStateOf(old.kind) }
+            MediaPickerDialog(
+                kind = kind,
+                // A sound is replaced by a sound: the picker then offers songs only.
+                lane = if (old.kind == ClipKind.Audio) Lane.Music else null,
+                onKind = { kind = it },
+                onPick = { picked ->
+                    replacing = null
+                    picked.firstOrNull()?.let { new -> updateClip(id) { replacement(it, new) } }
+                },
+                onDismiss = { replacing = null },
+                replacing = true,
+            )
+        }
+    }
+
     if (help) {
         AlertDialog(
             onDismissRequest = { help = false },
@@ -696,7 +862,7 @@ internal fun EditorPage(
             text = {
                 Text(
                     "Drag the timeline to move through time and pinch it to zoom.\n\n" +
-                        "Tap a clip to edit it at the white line. Tap a sound to change it.\n\n" +
+                        "Tap a clip to edit it at the white line; the bar at the bottom scrolls sideways. Tap a sound to change it.\n\n" +
                         "The white + adds to the end. Your work is saved as a draft as you go.",
                 )
             },

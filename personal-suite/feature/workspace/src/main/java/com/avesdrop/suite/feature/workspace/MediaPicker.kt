@@ -29,7 +29,7 @@ private val PICTURE_FORMATS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif"
 
 /**
  * Picks videos, pictures and songs, kept in the order they were tapped. With [lane] set, only songs are offered, for
- * that extra track. [single] picks exactly one, straight away.
+ * that extra track.
  */
 @Composable
 internal fun MediaPickerDialog(
@@ -38,21 +38,29 @@ internal fun MediaPickerDialog(
     onKind: (ClipKind) -> Unit,
     onPick: (List<Clip>) -> Unit,
     onDismiss: () -> Unit,
+    replacing: Boolean = false, // one file in another's place: [kind] stays of the same sort and a tap picks at once
 ) {
     var picked by remember { mutableStateOf(emptyList<Clip>()) }
     /** A second tap on the same file takes it out again. */
     fun toggle(clip: Clip) {
+        if (replacing) {
+            onPick(listOf(clip))
+            return
+        }
         picked = if (picked.any { it.path == clip.path }) picked.filterNot { it.path == clip.path } else picked + clip
     }
     fun number(path: String): Int = picked.indexOfFirst { it.path == path } + 1
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (lane == null) "Add to timeline" else "Add ${lane.name.lowercase()}") },
+        title = {
+            Text(if (replacing) "Replace with" else if (lane == null) "Add to timeline" else "Add ${lane.name.lowercase()}")
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (lane == null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ClipKind.entries.forEach { option ->
+                        val options = if (replacing) listOf(ClipKind.Video, ClipKind.Image) else ClipKind.entries.toList()
+                        options.filter { !replacing || kind != ClipKind.Audio }.forEach { option ->
                             FilterChip(selected = kind == option, onClick = { onKind(option) }, label = { Text(option.name) })
                         }
                     }
