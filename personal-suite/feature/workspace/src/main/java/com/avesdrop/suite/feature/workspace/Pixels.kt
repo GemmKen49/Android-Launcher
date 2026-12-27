@@ -6,57 +6,77 @@ import kotlin.math.sqrt
 
 // Work on raw pixels: green screen and video color conversion. Plain Kotlin, without anything from Android.
 
-internal const val KEY_OFF = 0
-internal const val KEY_AUTO = 1 // take the color from the top left corner of the picture
-internal val KEY_GREEN = 0xFF00FF00.toInt()
-internal val KEY_BLUE = 0xFF0000FF.toInt()
-
-/** Makes one color see-through, going by its hue, so that shadows and folds of a backdrop go too. */
+/**
+ * Makes one color see-through. A colorful one is matched by its hue, so that shadows and folds of a backdrop go too;
+ * white, gray and black have no hue and are matched by how near a pixel is to them.
+ */
 internal class ChromaKey private constructor(
-    private val keyU: Float,
+    private val keyY: Float,
+    private val keyU: Float, // for a colorful key, the direction of its hue
     private val keyV: Float,
-    private val cosFull: Float, // closer to the key's hue than this is removed entirely
-    private val cosNone: Float, // and further than this is left alone
+    private val colorful: Boolean,
+    private val full: Float, // colorful: cosine of the hue angle removed entirely; else: the distance
+    private val none: Float, // and where nothing is removed any more
+    private val floor: Float, // colorful: pixels with less color than this are left alone
 ) {
     /** How solid a pixel stays, 0 to 255. */
     fun alpha(r: Int, g: Int, b: Int): Int {
         val u = -0.169f * r - 0.331f * g + 0.5f * b
         val v = 0.5f * r - 0.419f * g - 0.081f * b
-        val strength = sqrt(u * u + v * v)
-        if (strength < 8f) return 255 // grays have no hue to go by
-        val cosine = (u * keyU + v * keyV) / strength
-        if (cosine <= cosNone) return 255
-        val hue = ((cosine - cosNone) / (cosFull - cosNone)).coerceIn(0f, 1f)
-        // Full from a fairly dull color on: backdrops are often dim or unevenly lit.
-        val colorful = ((strength - 8f) / 10f).coerceIn(0f, 1f)
-        return (255f * (1f - hue * colorful)).roundToInt()
-    }
-
-    /** Applies the key to ARGB pixels in place. */
-    fun apply(pixels: IntArray) {
-        for (i in pixels.indices) {
-            val p = pixels[i]
-            val a = minOf(p ushr 24, alpha(p shr 16 and 255, p shr 8 and 255, p and 255))
-            pixels[i] = (p and 0x00FFFFFF) or (a shl 24)
+        if (!colorful) {
+            val dy = 0.299f * r + 0.587f * g + 0.114f * b - keyY
+            val du = u - keyU
+            val dv = v - keyV
+            val distance = sqrt(dy * dy + du * du + dv * dv)
+            if (distance >= none) return 255
+            return (255f * ((distance - full) / (none - full)).coerceIn(0f, 1f)).roundToInt()
         }
+        val strength = sqrt(u * u + v * v)
+        if (strength < floor) return 255
+        val cosine = (u * keyU + v * keyV) / strength
+        if (cosine <= none) return 255
+        val hue = ((cosine - none) / (full - none)).coerceIn(0f, 1f)
+        // Full from a fairly dull color on: backdrops are often dim or unevenly lit.
+        val amount = ((strength - floor) / 10f).coerceIn(0f, 1f)
+        return (255f * (1f - hue * amount)).roundToInt()
     }
 
     companion object {
-        /** Null when [color] is gray, which has no hue to remove. [strength] is 1 to 100. */
-        fun of(color: Int, strength: Int): ChromaKey? {
+        /** A key for [color]; [strength], 1 to 100, is how far from it still counts. */
+        fun of(color: Int, strength: Int): ChromaKey {
             val r = color shr 16 and 255
             val g = color shr 8 and 255
             val b = color and 255
+            val y = 0.299f * r + 0.587f * g + 0.114f * b
             val u = -0.169f * r - 0.331f * g + 0.5f * b
             val v = 0.5f * r - 0.419f * g - 0.081f * b
             val length = sqrt(u * u + v * v)
-            if (length < 12f) return null
-            val degrees = strength.coerceIn(1, 100) * 0.9
+            val wanted = strength.coerceIn(1, 100)
+            if (length < 8f) {
+                val distance = wanted * 0.8f
+                return ChromaKey(y, u, v, false, distance, distance + 12f, 0f)
+            }
+            val degrees = wanted * 0.9
             return ChromaKey(
-                u / length, v / length,
+                y, u / length, v / length, true,
                 cos(Math.toRadians(degrees)).toFloat(), cos(Math.toRadians(degrees + 15)).toFloat(),
+                maxOf(4f, minOf(8f, 0.4f * length)),
             )
         }
+    }
+}
+
+/** Makes every one of the [keys] colors see-through in ARGB [pixels], in place. */
+internal fun removeColors(pixels: IntArray, keys: List<ChromaKey>) {
+    if (keys.isEmpty()) return
+    for (i in pixels.indices) {
+        val p = pixels[i]
+        val r = p shr 16 and 255
+        val g = p shr 8 and 255
+        val b = p and 255
+        var alpha = p ushr 24
+        for (key in keys) alpha = minOf(alpha, key.alpha(r, g, b))
+        pixels[i] = (p and 0x00FFFFFF) or (alpha shl 24)
     }
 }
 
@@ -92,11 +112,4 @@ internal fun i420ToArgb(data: ByteArray, width: Int, height: Int, bt709: Boolean
         }
     }
     return pixels
-}
-
-/** The key for a green screen setting, or null when there is none. The pixels are only looked at for [KEY_AUTO]. */
-internal fun keyFor(color: Int, strength: Int, pixels: IntArray, width: Int, height: Int): ChromaKey? = when (color) {
-    KEY_OFF -> null
-    KEY_AUTO -> ChromaKey.of(pixels[(height / 50) * width + width / 50], strength)
-    else -> ChromaKey.of(color, strength)
 }

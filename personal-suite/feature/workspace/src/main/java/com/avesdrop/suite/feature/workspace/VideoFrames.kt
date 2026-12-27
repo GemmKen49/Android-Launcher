@@ -158,21 +158,26 @@ internal fun Image.toI420(outWidth: Int, outHeight: Int): ByteArray {
 internal fun even(value: Int): Int = (value / 2 * 2).coerceAtLeast(2)
 
 /**
- * The frames of a video as upright pictures, with the green screen color removed. Asking for later times in turn is
+ * The frames of a video as upright pictures, with the green screen colors removed. Asking for later times in turn is
  * fast; going back starts again from a key frame. Use it from one thread at a time.
  */
-internal class FrameReader(path: String, private val keyColor: Int, private val keyStrength: Int) : Closeable {
+internal class FrameReader(path: String, colors: List<Int>, strength: Int) : Closeable {
+    private val keys = colors.map { ChromaKey.of(it, strength) }
     private val decoder = VideoDecoder.open(path)
     private var held: Bitmap? = null
     private var heldWidth = 0
     private var heldUs = -1L
     private var positionUs = 0L
     private var askedUs = -1L
-    private var key: ChromaKey? = null
+    private var heldKeyed = false
 
-    /** The frame showing at [timeUs], [shownWidth] pixels wide. Null when nothing could be read. */
-    fun frameAt(timeUs: Long, shownWidth: Int): Bitmap? {
-        val back = timeUs < askedUs
+    /**
+     * The frame showing at [timeUs], [shownWidth] pixels wide, with the colors removed if [keyed]. Null when nothing
+     * could be read.
+     */
+    fun frameAt(timeUs: Long, shownWidth: Int, keyed: Boolean = true): Bitmap? {
+        // The frame has to be read again when the green screen starts or stops on it.
+        val back = timeUs < askedUs || (held != null && keyed != heldKeyed)
         askedUs = timeUs
         if (!back && held != null && heldWidth == shownWidth && heldUs >= timeUs - 20_000) return held
         // Jumping far ahead is quicker from a key frame near the target than frame by frame.
@@ -181,7 +186,8 @@ internal class FrameReader(path: String, private val keyColor: Int, private val 
             val time = decoder.next(
                 wanted = { it >= timeUs - 20_000 || it >= decoder.durationUs - 150_000 },
             ) { image, time ->
-                held = picture(image, shownWidth)
+                held = picture(image, shownWidth, keyed)
+                heldKeyed = keyed
                 heldWidth = shownWidth
                 heldUs = time
             } ?: break
@@ -191,7 +197,7 @@ internal class FrameReader(path: String, private val keyColor: Int, private val 
         return held
     }
 
-    private fun picture(image: Image, shownWidth: Int): Bitmap {
+    private fun picture(image: Image, shownWidth: Int, keyed: Boolean): Bitmap {
         val turned = decoder.rotation % 180 != 0
         val across = if (turned) decoder.height else decoder.width
         val down = if (turned) decoder.width else decoder.height
@@ -202,10 +208,7 @@ internal class FrameReader(path: String, private val keyColor: Int, private val 
         val fullRange = format != null && format.containsKey(MediaFormat.KEY_COLOR_RANGE) &&
             format.getInteger(MediaFormat.KEY_COLOR_RANGE) == MediaFormat.COLOR_RANGE_FULL
         val pixels = i420ToArgb(image.toI420(width, height), width, height, decoder.height >= 720, fullRange)
-        if (keyColor != KEY_OFF) {
-            if (key == null) key = keyFor(keyColor, keyStrength, pixels, width, height)
-            key?.apply(pixels)
-        }
+        if (keyed) removeColors(pixels, keys)
         val bitmap = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
         if (decoder.rotation == 0) return bitmap
         val matrix = Matrix().apply { postRotate(decoder.rotation.toFloat()) }

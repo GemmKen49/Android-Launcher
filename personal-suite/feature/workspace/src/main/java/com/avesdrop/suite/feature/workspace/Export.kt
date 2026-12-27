@@ -199,7 +199,7 @@ internal fun buildComposition(
         val tops: List<TextureOverlay> = overlays.mapNotNull { (overlay, picture) ->
             when {
                 overlay.kind == OverlayKind.Video -> VideoOnTop(overlay, size.width)
-                picture != null -> PictureOnTop(overlay, picture)
+                picture != null -> PictureOnTop(overlay, picture, size.width)
                 else -> null
             }
         } + clips.fadings().map { FadeOnTop(it, size) } // the fades cover everything
@@ -219,11 +219,18 @@ private fun placed(overlay: Overlay, alpha: Float): OverlaySettings = StaticOver
     .build()
 
 /** A text or picture, visible only during its time. */
-private class PictureOnTop(private val overlay: Overlay, private val picture: Bitmap) : BitmapOverlay() {
+private class PictureOnTop(private val overlay: Overlay, private val picture: Bitmap, frameWidth: Int) : BitmapOverlay() {
     private val shown = placed(overlay, 1f)
     private val hidden = placed(overlay, 0f)
 
-    override fun getBitmap(presentationTimeUs: Long): Bitmap = picture
+    /** The picture without the green screen, for the time before and after it. */
+    private val plain: Bitmap by lazy { renderOverlay(overlay.copy(keys = emptyList()), frameWidth) ?: picture }
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap {
+        val timeMs = presentationTimeUs / 1000
+        val partTime = overlay.keys.isNotEmpty() && overlay.isShownAt(timeMs) && !overlay.isKeyedAt(timeMs)
+        return if (partTime) plain else picture
+    }
 
     override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
         if (overlay.isShownAt(presentationTimeUs / 1000)) shown else hidden
@@ -245,8 +252,9 @@ private class VideoOnTop(private val overlay: Overlay, frameWidth: Int) : Bitmap
             return nothing
         }
         try {
-            val open = reader ?: FrameReader(overlay.path, overlay.keyColor, overlay.keyStrength).also { reader = it }
-            return open.frameAt((overlay.startMs + timeMs - overlay.atMs) * 1000, width) ?: nothing
+            val open = reader ?: FrameReader(overlay.path, overlay.keys, overlay.keyStrength).also { reader = it }
+            val sourceUs = (overlay.startMs + timeMs - overlay.atMs) * 1000
+            return open.frameAt(sourceUs, width, overlay.isKeyedAt(timeMs)) ?: nothing
         } catch (e: Exception) {
             throw VideoFrameProcessingException(e)
         }

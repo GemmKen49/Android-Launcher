@@ -52,6 +52,14 @@ import kotlin.math.roundToInt
 
 private const val DP_PER_SECOND = 50f
 
+/** The middle of [picture] in the shape [width] to [height]. */
+private fun croppedTo(picture: Bitmap, width: Int, height: Int): Bitmap {
+    val scale = minOf(picture.width.toFloat() / width, picture.height.toFloat() / height)
+    val w = (width * scale).roundToInt().coerceIn(1, picture.width)
+    val h = (height * scale).roundToInt().coerceIn(1, picture.height)
+    return Bitmap.createBitmap(picture, (picture.width - w) / 2, (picture.height - h) / 2, w, h)
+}
+
 /** The longer side of a cover picture put into an exported video. */
 private const val COVER_SIDE = 1280
 
@@ -140,6 +148,9 @@ internal fun EditorPage(
     var overlayKind by remember { mutableStateOf(ClipKind.Video) }
     var askOverlayLength by remember { mutableStateOf(false) }
     var askClear by remember { mutableStateOf(false) }
+    var askCover by remember { mutableStateOf(false) }
+    var choosingCover by remember { mutableStateOf(false) } // the timeline is being moved to the cover's moment
+    var pickCover by remember { mutableStateOf(false) } // an image is being chosen as cover
     var fadeAfter by remember { mutableStateOf<Long?>(null) } // the clip whose transition is being chosen
     var trim by remember { mutableStateOf<Trim?>(null) } // an end being dragged; saved when it is let go
     var reversing by remember { mutableStateOf<Float?>(null) } // how far along, or null
@@ -798,14 +809,26 @@ internal fun EditorPage(
             }
             val coverPath = project.coverPath
             val coverMs = project.coverMs
+            val coverImage = project.coverImage
+            val coverAtMs = project.coverAtMs
             val mime = if (format == VIDEO_HEVC) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
             render(list, size, rendered, drawn, topSounds, mime) {
                 finishExport(rendered, output, "Saved ${output.name} in $place/Edited") { cancelled, progress ->
                     // The chosen cover, as it looks in the finished video; from its own file if that part was cut away.
+                    // A chosen picture is trimmed to the video's shape; a chosen moment looks as it does in the finished
+                    // video, or comes from its own file when that part was cut away afterwards.
                     val cover = if (coverPath.isEmpty()) {
                         null
+                    } else if (coverImage) {
+                        val shape = decodeFrame(rendered.path, 0L, COVER_SIDE, exact = true)
+                        val picture = decodeFrame(coverPath, 0L, COVER_SIDE, exact = true)
+                        if (shape == null || picture == null) picture else croppedTo(picture, shape.width, shape.height)
                     } else {
-                        val at = list.timelineOf(coverPath, coverMs)
+                        val at = if (coverAtMs >= 0) {
+                            coverAtMs.coerceAtMost(maxOf(0L, list.totalMs() - 100))
+                        } else {
+                            list.timelineOf(coverPath, coverMs)
+                        }
                         if (at != null) {
                             decodeFrame(rendered.path, at, COVER_SIDE, exact = true)
                         } else {
@@ -933,6 +956,7 @@ internal fun EditorPage(
     }
 
     /** The clip under the playhead becomes the cover. */
+    /** Makes what is on screen now the cover. */
     fun setCover() {
         val at = located ?: return
         val clip = clips[at.index]
@@ -941,11 +965,14 @@ internal fun EditorPage(
             return
         }
         val time = if (clip.kind == ClipKind.Image) 0L else clip.startMs + at.offsetMs
-        save(decodeProject(json).copy(coverPath = clip.path, coverMs = time))
+        save(decodeProject(json).copy(coverPath = clip.path, coverMs = time, coverImage = false, coverAtMs = timeMs))
+        choosingCover = false
         toast("Cover set")
     }
 
-    BackHandler {
+    BackHandler(enabled = choosingCover) { choosingCover = false }
+
+    BackHandler(enabled = !choosingCover) {
         when {
             editing != null -> editing = null
             panel != null -> panel = null
@@ -997,13 +1024,8 @@ internal fun EditorPage(
                                 onPick = { color ->
                                     val open = editing
                                     if (open != null) {
-                                        // Gray, white and black have no hue that could be taken out.
-                                        if (ChromaKey.of(color, open.keyStrength) == null) {
-                                            toast("That spot has too little color. Tap a greener or bluer part.")
-                                        } else {
-                                            editing = open.copy(keyColor = color or (0xFF shl 24))
-                                            pickingColor = false
-                                        }
+                                        editing = open.copy(keys = (open.keys + (color or (0xFF shl 24))).distinct().takeLast(8))
+                                        pickingColor = false
                                     }
                                 },
                                 timeMs = { timeMs },
@@ -1052,6 +1074,13 @@ internal fun EditorPage(
                 AdjustPanel(draft, { draft = it }, { panel = null }, { applyLook(true) }, { applyLook(false) })
             }
         } else if (!fullscreen) {
+            if (choosingCover) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Move to the moment you want", Modifier.weight(1f))
+                    TextButton(onClick = { choosingCover = false }) { Text("Cancel") }
+                    TextButton(onClick = { setCover() }) { Text("Set cover") }
+                }
+            }
             val drag = trim
             val drawn = if (drag == null) project else trimmed(project, drag, pxPerMs)
             Timeline(
@@ -1085,7 +1114,7 @@ internal fun EditorPage(
                     addClip = { pick() },
                     addSound = { pick(Lane.Music) },
                     mute = { save(decodeProject(json).copy(muted = !project.muted)) },
-                    cover = { setCover() },
+                    cover = { askCover = true },
                     transition = { index ->
                         if (exo.isPlaying) exo.pause()
                         fadeAfter = clips.getOrNull(index)?.id
@@ -1414,6 +1443,44 @@ internal fun EditorPage(
                 }) { Text("Apply") }
             },
             dismissButton = { TextButton(onClick = { askFade = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (askCover) {
+        AlertDialog(
+            onDismissRequest = { askCover = false },
+            title = { Text("Cover") },
+            text = {
+                Column {
+                    TextButton(onClick = { askCover = false; choosingCover = true }) { Text("Pick a moment in the video") }
+                    TextButton(onClick = { askCover = false; pickCover = true }) { Text("Use an image") }
+                    if (project.coverPath.isNotEmpty()) {
+                        TextButton(onClick = {
+                            askCover = false
+                            save(decodeProject(json).copy(coverPath = "", coverMs = 0L, coverImage = false, coverAtMs = -1L))
+                        }) { Text("Remove the cover") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { askCover = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (pickCover) {
+        MediaPickerDialog(
+            kind = ClipKind.Image,
+            lane = null,
+            onKind = {},
+            onPick = { picked ->
+                pickCover = false
+                picked.firstOrNull()?.let {
+                    save(decodeProject(json).copy(coverPath = it.path, coverMs = 0L, coverImage = true, coverAtMs = -1L))
+                    toast("Cover set")
+                }
+            },
+            onDismiss = { pickCover = false },
+            single = "Choose a cover",
+            kinds = listOf(ClipKind.Image),
         )
     }
 

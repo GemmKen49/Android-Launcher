@@ -28,14 +28,14 @@ internal fun renderOverlay(overlay: Overlay, frameWidth: Int): Bitmap? = runCatc
     }
 }.getOrNull()
 
-/** [picture] with the green screen color removed. */
+/** [picture] with the green screen colors removed. */
 private fun keyed(picture: Bitmap, overlay: Overlay): Bitmap {
-    if (overlay.keyColor == KEY_OFF) return picture
+    if (overlay.keys.isEmpty()) return picture
     val width = picture.width
     val height = picture.height
     val pixels = IntArray(width * height)
     picture.getPixels(pixels, 0, width, 0, 0, width, height)
-    keyFor(overlay.keyColor, overlay.keyStrength, pixels, width, height)?.apply(pixels)
+    removeColors(pixels, overlay.keys.map { ChromaKey.of(it, overlay.keyStrength) })
     return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
 }
 

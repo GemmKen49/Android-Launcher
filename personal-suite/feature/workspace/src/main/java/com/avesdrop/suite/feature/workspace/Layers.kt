@@ -87,6 +87,8 @@ internal data class Project(
     val coverPath: String = "", // the picture chosen for the project list; "" uses the first clip
     val coverMs: Long = 0L,
     val overlays: List<Overlay> = emptyList(), // text and pictures on top, the last one uppermost
+    val coverImage: Boolean = false, // [coverPath] is a picture chosen for the cover, not a moment of the video
+    val coverAtMs: Long = -1L, // the moment on the timeline chosen as cover, -1 when none was
 ) {
     /** Muting is for the sound of videos; a sound-only project has nothing else to hear. */
     val silenced: Boolean get() = muted && !clips.isAudioOnly
@@ -157,13 +159,17 @@ internal fun Project.encode(): String {
                 .put("id", o.id).put("kind", o.kind.name).put("at", o.atMs).put("length", o.durationMs)
                 .put("size", o.size.toDouble()).put("text", o.text).put("path", o.path)
                 .put("x", o.x.toDouble()).put("y", o.y.toDouble()).put("rotation", o.rotation.toDouble())
-                .put("color", o.color).put("look", o.look.name),
+                .put("color", o.color).put("look", o.look.name)
+                .put("start", o.startMs).put("src", o.sourceMs).put("volume", o.volume.toDouble())
+                .put("keys", JSONArray(o.keys)).put("keyStrength", o.keyStrength)
+                .put("keyFrom", o.keyFromMs).put("keyTo", o.keyToMs),
         )
     }
     return JSONObject()
         .put("clips", clips.encode()).put("layers", array).put("overlays", tops)
         .put("muted", muted).put("ratio", ratio).put("resolution", resolution)
         .put("cover", coverPath).put("coverMs", coverMs)
+        .put("coverImage", coverImage).put("coverAt", coverAtMs)
         .toString()
 }
 
@@ -192,6 +198,10 @@ internal fun decodeProject(json: String): Project = try {
             x = o.optDouble("x", 0.5).toFloat(), y = o.optDouble("y", 0.5).toFloat(),
             rotation = o.optDouble("rotation", 0.0).toFloat(), color = o.optInt("color", -1),
             look = TextLook.entries.firstOrNull { it.name == o.optString("look") } ?: TextLook.Outline,
+            startMs = o.optLong("start"), sourceMs = o.optLong("src"), volume = o.optDouble("volume", 1.0).toFloat(),
+            keys = o.optJSONArray("keys")?.let { keys -> List(keys.length()) { keys.getInt(it) } }.orEmpty(),
+            keyStrength = o.optInt("keyStrength", KEY_STRENGTH),
+            keyFromMs = o.optLong("keyFrom"), keyToMs = o.optLong("keyTo"),
         )
     }
     Project(
@@ -203,6 +213,8 @@ internal fun decodeProject(json: String): Project = try {
         resolution = root.optInt("resolution", 1080),
         coverPath = root.optString("cover"),
         coverMs = root.optLong("coverMs"),
+        coverImage = root.optBoolean("coverImage"),
+        coverAtMs = root.optLong("coverAt", -1L),
     )
 } catch (e: Exception) {
     Project()

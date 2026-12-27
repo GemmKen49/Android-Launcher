@@ -148,6 +148,8 @@ internal fun Viewer(items: List<MediaItem>, startIndex: Int, onClose: () -> Unit
     // The gesture block outlives recompositions, so it must read the latest value through State.
     val zoomedNow by rememberUpdatedState(zoomed)
     val sheetOpen by remember { derivedStateOf { sheet.progress > 0f } }
+    // The players of the animated pictures among the pages that exist.
+    val players = remember { mutableStateMapOf<String, AnimationPlayer>() }
 
     BackHandler { if (sheetOpen) sheet.settle(false) else onClose() }
     SystemBarsHidden(immersive && !barsVisible)
@@ -181,6 +183,11 @@ internal fun Viewer(items: List<MediaItem>, startIndex: Int, onClose: () -> Unit
                     if (isZoomed) zoomedPage = page else if (zoomedPage == page) zoomedPage = -1
                 },
                 onTap = { barsVisible = !barsVisible },
+                active = pagerState.currentPage == page,
+                onPlayer = { player ->
+                    val path = items[page].path
+                    if (player == null) players.remove(path) else players[path] = player
+                },
             )
         }
 
@@ -188,13 +195,16 @@ internal fun Viewer(items: List<MediaItem>, startIndex: Int, onClose: () -> Unit
 
         if (barsVisible && !sheetOpen) {
             TopBar(item = current, onBack = onClose, modifier = Modifier.align(Alignment.TopCenter))
-            BottomBar(
-                onInfo = { sheet.settle(true) },
-                onEdit = { onEdit(current) },
-                onShare = { share(context, current) },
-                onRotate = { landscape = !landscape },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+            Column(Modifier.align(Alignment.BottomCenter)) {
+                players[current.path]?.let { AnimationBar(it) }
+                BottomBar(
+                    onInfo = { sheet.settle(true) },
+                    onEdit = { onEdit(current) },
+                    onShare = { share(context, current) },
+                    onRotate = { landscape = !landscape },
+                    modifier = Modifier,
+                )
+            }
         }
 
         if (sheetOpen) DetailsSheet(item = current, sheet = sheet)
@@ -287,12 +297,26 @@ private fun BoxScope.DetailsSheet(item: MediaItem, sheet: SheetController) {
  * At normal size one-finger drags are left alone so swiping to the next image and up for details still work.
  */
 @Composable
-private fun ZoomableImage(item: MediaItem, version: Int, onZoomChanged: (Boolean) -> Unit, onTap: () -> Unit) {
+private fun ZoomableImage(
+    item: MediaItem,
+    version: Int,
+    onZoomChanged: (Boolean) -> Unit,
+    onTap: () -> Unit,
+    active: Boolean,
+    onPlayer: (AnimationPlayer?) -> Unit,
+) {
     // Start with the cached thumbnail, then swap in the sharp decode (again after the file was overwritten).
     val bitmap by produceState<ImageBitmap?>(ThumbCache.cache.get(item.id), item.path, version) {
         val full = withContext(Dispatchers.IO) { decodeScaled(item.path, 2560) }
         if (full != null) value = full
     }
+    val player = rememberAnimationPlayer(item)
+    val report by rememberUpdatedState(onPlayer)
+    DisposableEffect(player) {
+        report(player)
+        onDispose { report(null) }
+    }
+    val moving = if (player == null) null else animationFrame(player, active)
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
@@ -349,7 +373,7 @@ private fun ZoomableImage(item: MediaItem, version: Int, onZoomChanged: (Boolean
                 }
             },
     ) {
-        bitmap?.let {
+        (moving ?: bitmap)?.let {
             Image(
                 bitmap = it,
                 contentDescription = item.name,

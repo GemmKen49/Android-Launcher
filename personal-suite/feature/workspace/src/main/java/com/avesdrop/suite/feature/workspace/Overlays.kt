@@ -45,12 +45,20 @@ internal data class Overlay(
     val startMs: Long = 0L, // video: where in the file it starts
     val sourceMs: Long = 0L, // video: how long the file is
     val volume: Float = 1f, // video: how loud its sound is
-    val keyColor: Int = KEY_OFF, // green screen: the color made see-through
+    val keys: List<Int> = emptyList(), // green screen: the colors made see-through
     val keyStrength: Int = KEY_STRENGTH,
+    val keyFromMs: Long = 0L, // when the green screen starts, counted from the start of the overlay
+    val keyToMs: Long = 0L, // and when it stops; 0 is the end
 ) {
     val endAtMs: Long get() = atMs + durationMs
 
     fun isShownAt(timeMs: Long): Boolean = timeMs >= atMs && timeMs < endAtMs
+
+    /** Whether the green screen is at work at [timeMs] on the timeline. */
+    fun isKeyedAt(timeMs: Long): Boolean {
+        val into = timeMs - atMs
+        return keys.isNotEmpty() && into >= keyFromMs && (keyToMs <= 0 || into < keyToMs)
+    }
 }
 
 /** Where an overlay added with the playhead at [timeMs] starts and how long it stays, on a timeline of [totalMs]. */
@@ -71,7 +79,12 @@ internal fun Overlay.startingAt(timeMs: Long): Overlay? {
     val moved = timeMs - atMs
     if (timeMs < 0 || endAtMs - timeMs < MIN_CLIP_MS) return null
     if (kind == OverlayKind.Video && startMs + moved < 0) return null
-    return copy(atMs = timeMs, durationMs = endAtMs - timeMs, startMs = if (kind == OverlayKind.Video) startMs + moved else 0L)
+    return copy(
+        atMs = timeMs, durationMs = endAtMs - timeMs, startMs = if (kind == OverlayKind.Video) startMs + moved else 0L,
+        // The green screen stays with the moments it was set on.
+        keyFromMs = (keyFromMs - moved).coerceAtLeast(0L),
+        keyToMs = if (keyToMs > 0) (keyToMs - moved).coerceAtLeast(1L) else 0L,
+    )
 }
 
 /** Ends the overlay at [timeMs] and keeps its start, or null when that leaves too little of it or runs past its file. */

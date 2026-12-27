@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -207,7 +208,7 @@ internal fun OverlayLayer(
             key(overlay.id) {
                 val shown = live?.takeIf { it.id == overlay.id } ?: overlay
                 // While its color is being picked, it is shown with nothing removed.
-                val drawn = if (overlay.id == pickId) overlay.copy(keyColor = KEY_OFF) else overlay
+                val drawn = if (overlay.id == pickId) overlay.copy(keys = emptyList()) else overlay
                 OverlayItem(drawn, shown, frameW, frameH, overlay.id == selectedId, timeMs) { size, picture ->
                     sizes[overlay.id] = size
                     pictures[overlay.id] = picture
@@ -249,7 +250,10 @@ private fun OverlayItem(
     timeMs: () -> Long,
     onDrawn: (Pair<Float, Float>, Bitmap) -> Unit,
 ) {
-    val drawing = drawingOf(overlay, timeMs) ?: return
+    val keyed by remember(overlay) { derivedStateOf { overlay.isKeyedAt(timeMs()) } }
+    // Outside the green screen's own time the picture is shown as it is.
+    val asNow = if (keyed || overlay.keys.isEmpty()) overlay else overlay.copy(keys = emptyList())
+    val drawing = drawingOf(asNow, timeMs) ?: return
     val picture = drawing.picture
     val base = frameW / drawing.frameWidth * (overlay.size / drawing.size.coerceAtLeast(0.001f))
     SideEffect { onDrawn(picture.width * base to picture.height * base, picture) }
@@ -273,7 +277,7 @@ private fun OverlayItem(
 private fun drawingOf(overlay: Overlay, timeMs: () -> Long): Drawing? {
     if (overlay.kind == OverlayKind.Video) return videoDrawing(overlay, timeMs)
     // Only what changes the drawing itself makes it be drawn again; moving and turning do not.
-    val content = overlay.copy(id = 0L, atMs = 0L, durationMs = 0L, x = 0f, y = 0f, rotation = 0f)
+    val content = overlay.copy(id = 0L, atMs = 0L, durationMs = 0L, x = 0f, y = 0f, rotation = 0f, keyFromMs = 0L, keyToMs = 0L)
     val drawing by produceState<Drawing?>(null, content) {
         value = withContext(Dispatchers.IO) {
             renderOverlay(content, REFERENCE_WIDTH)?.let { Drawing(it, content.size, REFERENCE_WIDTH) }
@@ -287,9 +291,9 @@ private fun drawingOf(overlay: Overlay, timeMs: () -> Long): Drawing? {
 private fun videoDrawing(overlay: Overlay, timeMs: () -> Long): Drawing? {
     val latest by rememberUpdatedState(overlay)
     val time by rememberUpdatedState(timeMs)
-    val drawing by produceState<Drawing?>(null, overlay.path, overlay.keyColor, overlay.keyStrength) {
+    val drawing by produceState<Drawing?>(null, overlay.path, overlay.keys, overlay.keyStrength) {
         withContext(Dispatchers.IO) {
-            val reader = runCatching { FrameReader(overlay.path, overlay.keyColor, overlay.keyStrength) }.getOrNull()
+            val reader = runCatching { FrameReader(overlay.path, overlay.keys, overlay.keyStrength) }.getOrNull()
                 ?: return@withContext
             try {
                 snapshotFlow {
@@ -389,40 +393,65 @@ internal fun OverlayPanel(
                     { onChange(overlay.copy(volume = it / 100)) }, step = 5f, unit = "%",
                 )
             }
-            if (!isText) {
-                Text("Green screen", style = MaterialTheme.typography.labelMedium)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val fixed = listOf("Off" to KEY_OFF, "Green" to KEY_GREEN, "Blue" to KEY_BLUE, "Corner color" to KEY_AUTO)
-                    FilterChip(
-                        selected = picking || fixed.none { it.second == overlay.keyColor },
-                        onClick = { onPicking(!picking) },
-                        label = { Text("Pick from picture") },
-                    )
-                    fixed.forEach { (label, color) ->
-                        FilterChip(
-                            selected = !picking && overlay.keyColor == color,
-                            onClick = {
-                                onPicking(false)
-                                onChange(overlay.copy(keyColor = color))
-                            },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                if (picking) {
-                    Text("Tap the backdrop color on the picture.", style = MaterialTheme.typography.bodySmall)
-                }
-                if (overlay.keyColor != KEY_OFF) {
-                    NumberField(
-                        "Strength", overlay.keyStrength.toFloat(), 1f..100f,
-                        { onChange(overlay.copy(keyStrength = it.roundToInt())) },
-                    )
-                }
-            }
+            if (!isText) GreenScreen(overlay, onChange, picking, onPicking)
             Text(
                 "Drag it on the picture to move it; pinch or use its handles to resize and turn it.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
     }
+}
+
+/** The colors made see-through, how far from them counts, and during which part of the overlay. */
+@Composable
+private fun GreenScreen(overlay: Overlay, onChange: (Overlay) -> Unit, picking: Boolean, onPicking: (Boolean) -> Unit) {
+    Text("Green screen", style = MaterialTheme.typography.labelMedium)
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilterChip(selected = picking, onClick = { onPicking(!picking) }, label = { Text("Pick from picture") })
+        overlay.keys.forEach { color ->
+            // Tap a color to stop removing it.
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .background(Color(color), CircleShape)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                    .clickable(onClickLabel = "Remove this color") { onChange(overlay.copy(keys = overlay.keys - color)) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(CoreR.drawable.ic_s_close),
+                    contentDescription = "Remove this color",
+                    tint = if (Color(color).luminance() > 0.4f) Color.Black else Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+    if (picking) Text("Tap the color to remove on the picture.", style = MaterialTheme.typography.bodySmall)
+    if (overlay.keys.isEmpty()) return
+    NumberField(
+        "Strength", overlay.keyStrength.toFloat(), 1f..100f,
+        { onChange(overlay.copy(keyStrength = it.roundToInt())) },
+    )
+    val length = overlay.durationMs
+    val from = overlay.keyFromMs.coerceIn(0L, length)
+    val to = if (overlay.keyToMs <= 0) length else overlay.keyToMs.coerceAtMost(length)
+    NumberField(
+        "Starts", from / 1000f, 0f..length / 1000f,
+        { onChange(overlay.copy(keyFromMs = (it * 1000).roundToInt().toLong().coerceIn(0L, maxOf(0L, to - 100)))) },
+        step = 0.1f, decimals = 1, unit = "s",
+    )
+    NumberField(
+        "Ends", to / 1000f, 0f..length / 1000f,
+        {
+            val end = (it * 1000).roundToInt().toLong().coerceAtLeast(from + 100)
+            // At the very end it keeps following the overlay when that is made longer.
+            onChange(overlay.copy(keyToMs = if (end >= length - 50) 0L else end))
+        },
+        step = 0.1f, decimals = 1, unit = "s",
+    )
 }

@@ -2,6 +2,11 @@ package com.avesdrop.suite.feature.gallery
 
 import android.util.LruCache
 import android.util.Size
+import java.util.concurrent.ConcurrentHashMap
+import java.io.File
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -34,6 +39,24 @@ internal object ThumbCache {
     }
 }
 
+/** Looked up once per file; an empty text means a still picture. */
+private val animationKinds = ConcurrentHashMap<String, String>()
+
+@Composable
+private fun rememberAnimationKind(item: MediaItem): String? {
+    val possible = item.mime == "image/gif" || item.mime == "image/png" || item.mime == "image/webp" || item.mime == "image/apng"
+    val key = "${item.path}:${item.size}"
+    val kind by produceState(animationKinds[key], key) {
+        value = if (!possible) {
+            ""
+        } else {
+            animationKinds[key] ?: withContext(Dispatchers.IO) { animationKind(File(item.path)).orEmpty() }
+                .also { animationKinds[key] = it }
+        }
+    }
+    return kind?.ifEmpty { null }
+}
+
 /**
  * Thumbnail from MediaStore, loaded off the main thread and cached. It fills its box with a centered crop,
  * so a box with the photo's own ratio shows it whole and a square box shows a square crop.
@@ -61,5 +84,7 @@ internal fun Thumbnail(item: MediaItem, modifier: Modifier = Modifier, sizePx: I
                 modifier = Modifier.fillMaxSize(),
             )
         }
+        val kind = rememberAnimationKind(item)
+        if (kind != null) AnimationLabel(kind, Modifier.align(Alignment.BottomStart).padding(4.dp))
     }
 }
