@@ -21,8 +21,23 @@ private const val MAX_SIDE = 4096
  * this, so they look the same. Null when there is nothing to draw. Blocking for pictures: call off the main thread.
  */
 internal fun renderOverlay(overlay: Overlay, frameWidth: Int): Bitmap? = runCatching {
-    if (overlay.kind == OverlayKind.Text) renderText(overlay, frameWidth) else renderImage(overlay, frameWidth)
+    when (overlay.kind) {
+        OverlayKind.Text -> renderText(overlay, frameWidth)
+        OverlayKind.Image -> keyed(renderImage(overlay, frameWidth), overlay)
+        OverlayKind.Video -> null // its frames come from a FrameReader
+    }
 }.getOrNull()
+
+/** [picture] with the green screen color removed. */
+private fun keyed(picture: Bitmap, overlay: Overlay): Bitmap {
+    if (overlay.keyColor == KEY_OFF) return picture
+    val width = picture.width
+    val height = picture.height
+    val pixels = IntArray(width * height)
+    picture.getPixels(pixels, 0, width, 0, 0, width, height)
+    keyFor(overlay.keyColor, overlay.keyStrength, pixels, width, height)?.apply(pixels)
+    return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+}
 
 private fun renderText(overlay: Overlay, frameWidth: Int): Bitmap? {
     if (overlay.text.isBlank()) return null

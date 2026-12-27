@@ -32,6 +32,8 @@ internal data class Clip(
     val mirror: Boolean = false,
     val crop: CropFractions = CropFractions(0f, 0f, 1f, 1f), // of the upright picture, before mirroring and turning
     val look: Look = Look(),
+    val transition: Int = TRANSITION_NONE, // the fade after this clip
+    val transitionMs: Long = TRANSITION_DEFAULT_MS,
 ) {
     /** How long this clip lasts on the timeline (a faster clip is shorter). */
     val timelineMs: Long get() = ((endMs - startMs) / speed).toLong()
@@ -102,7 +104,8 @@ internal fun List<Clip>.encode(): String {
                 .put("r", c.crop.right.toDouble()).put("b", c.crop.bottom.toDouble())
                 .put("filter", c.look.filter).put("bright", c.look.brightness.toDouble())
                 .put("contrast", c.look.contrast.toDouble()).put("saturation", c.look.saturation.toDouble())
-                .put("warmth", c.look.warmth.toDouble()),
+                .put("warmth", c.look.warmth.toDouble())
+                .put("fade", c.transition).put("fadeMs", c.transitionMs),
         )
     }
     return array.toString()
@@ -126,6 +129,7 @@ internal fun decodeClips(json: String): List<Clip> = try {
                 o.optString("filter"), o.optDouble("bright", 0.0).toFloat(), o.optDouble("contrast", 1.0).toFloat(),
                 o.optDouble("saturation", 1.0).toFloat(), o.optDouble("warmth", 0.0).toFloat(),
             ),
+            transition = o.optInt("fade"), transitionMs = o.optLong("fadeMs", TRANSITION_DEFAULT_MS),
         )
     }
 } catch (e: Exception) {

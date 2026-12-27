@@ -45,7 +45,8 @@ internal fun MediaPickerDialog(
     onPick: (List<Clip>) -> Unit,
     onDismiss: () -> Unit,
     replacing: Boolean = false, // one file in another's place: [kind] stays of the same sort and a tap picks at once
-    single: String? = null, // only one file of [kind] is wanted, and this is the title
+    single: String? = null, // only one file is wanted, and this is the title
+    kinds: List<ClipKind> = emptyList(), // with [single]: the sorts to choose between
 ) {
     var picked by remember { mutableStateOf(emptyList<Clip>()) }
     /** A second tap on the same file takes it out again. */
@@ -69,9 +70,13 @@ internal fun MediaPickerDialog(
             }
         },
     ) {
-        if (lane == null && single == null) {
+        if (lane == null && (single == null || kinds.size > 1)) {
             Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val options = if (replacing) listOf(ClipKind.Video, ClipKind.Image) else ClipKind.entries.toList()
+                val options = when {
+                    single != null -> kinds
+                    replacing -> listOf(ClipKind.Video, ClipKind.Image)
+                    else -> ClipKind.entries.toList()
+                }
                 options.filter { !replacing || kind != ClipKind.Audio }.forEach { option ->
                     FilterChip(selected = kind == option, onClick = { onKind(option) }, label = { Text(option.name) })
                 }

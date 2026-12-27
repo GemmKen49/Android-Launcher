@@ -1,11 +1,14 @@
 package com.avesdrop.suite.feature.workspace
 
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import com.avesdrop.suite.core.design.FullScreenDialog
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -23,7 +26,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import kotlin.math.abs
 import com.avesdrop.suite.core.R as CoreR
 
 /** The name of a panel with cancel, "apply to all" and done. */
@@ -115,7 +117,7 @@ internal fun CropDialog(clip: Clip, timeMs: Long, onDismiss: () -> Unit, onApply
         onDismiss = onDismiss,
         actions = { TextButton(onClick = { onApply(clip.withShownCrop(crop)) }) { Text("Apply") } },
     ) {
-        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(24.dp), contentAlignment = Alignment.Center) {
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(32.dp), contentAlignment = Alignment.Center) {
             if (picture == null) {
                 CircularProgressIndicator()
             } else {
@@ -170,23 +172,25 @@ private fun CropFrame(crop: CropFractions, shape: Float?, onChange: (CropFractio
     val change by rememberUpdatedState(onChange)
     Canvas(
         modifier.pointerInput(Unit) {
-            var corner: Pair<Boolean, Boolean>? = null // left?, top?
-            detectDragGestures(
-                onDragStart = { at ->
-                    val reach = 36.dp.toPx()
-                    val c = latest
-                    val nearLeft = abs(at.x - c.left * size.width) < reach
-                    val nearRight = abs(at.x - c.right * size.width) < reach
-                    val nearTop = abs(at.y - c.top * size.height) < reach
-                    val nearBottom = abs(at.y - c.bottom * size.height) < reach
-                    corner = if ((nearLeft || nearRight) && (nearTop || nearBottom)) nearLeft to nearTop else null
-                },
-            ) { event, amount ->
-                event.consume()
-                val dx = amount.x / size.width
-                val dy = amount.y / size.height
-                val grabbed = corner
-                change(if (grabbed == null) moveCrop(latest, dx, dy) else dragCorner(latest, grabbed.first, grabbed.second, dx, dy, latestShape))
+            awaitEachGesture {
+                // Taken from where the finger first landed, not where the drag was noticed.
+                val down = awaitFirstDown(requireUnconsumed = false)
+                down.consume()
+                val c = latest
+                val edges = grabbedEdges(
+                    down.position.x, down.position.y,
+                    c.left * size.width, c.top * size.height, c.right * size.width, c.bottom * size.height,
+                    reach = 44.dp.toPx(),
+                )
+                do {
+                    val event = awaitPointerEvent()
+                    val finger = event.changes.firstOrNull { it.id == down.id } ?: break
+                    val amount = finger.positionChange()
+                    finger.consume()
+                    if (amount != Offset.Zero) {
+                        change(dragEdges(latest, edges, amount.x / size.width, amount.y / size.height, latestShape))
+                    }
+                } while (finger.pressed)
             }
         },
     ) {
@@ -200,8 +204,21 @@ private fun CropFrame(crop: CropFractions, shape: Float?, onChange: (CropFractio
         drawRect(dim, Offset(0f, top), Size(left, height))
         drawRect(dim, Offset(left + width, top), Size((size.width - left - width).coerceAtLeast(0f), height))
         drawRect(Color.White, Offset(left, top), Size(width, height), style = Stroke(2.dp.toPx()))
-        for (x in listOf(left, left + width)) {
-            for (y in listOf(top, top + height)) drawCircle(Color.White, 7.dp.toPx(), Offset(x, y))
+        // Thick corners and side bars show where to take hold.
+        val thick = 6.dp.toPx()
+        val arm = minOf(24.dp.toPx(), width / 3, height / 3)
+        fun bar(from: Offset, to: Offset) = drawLine(Color.White, from, to, thick, StrokeCap.Round)
+        for ((x, inwardX) in listOf(left to arm, left + width to -arm)) {
+            for ((y, inwardY) in listOf(top to arm, top + height to -arm)) {
+                bar(Offset(x, y), Offset(x + inwardX, y))
+                bar(Offset(x, y), Offset(x, y + inwardY))
+            }
         }
+        val middleX = left + width / 2
+        val middleY = top + height / 2
+        bar(Offset(middleX - arm / 2, top), Offset(middleX + arm / 2, top))
+        bar(Offset(middleX - arm / 2, top + height), Offset(middleX + arm / 2, top + height))
+        bar(Offset(left, middleY - arm / 2), Offset(left, middleY + arm / 2))
+        bar(Offset(left + width, middleY - arm / 2), Offset(left + width, middleY + arm / 2))
     }
 }

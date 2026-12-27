@@ -34,6 +34,8 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -85,6 +87,15 @@ private enum class Menu { Root, Edit, Audio, Ratio }
 
 private enum class Panel { Filters, Adjust }
 
+/** An end of a timeline item being dragged, [px] pixels from where it was. */
+private data class Trim(val kind: TrimKind, val id: Long, val atStart: Boolean, val px: Float)
+
+/** The sound of a video on top, [lengthMs] of it. */
+private fun Overlay.sound(lengthMs: Long): Heard = Heard(
+    AudioLayer(id, path, "", sourceMs, startMs, startMs + lengthMs, atMs, Lane.Music, volume = volume),
+    lengthMs,
+)
+
 /**
  * The editor of a video or audio project: preview on top, then the timeline (one main track of video, pictures or
  * sound, with a Music and a Voice track under it), then the tools. A project with pictures exports to Movies/Edited
@@ -95,6 +106,7 @@ private enum class Panel { Filters, Adjust }
 internal fun EditorPage(
     initial: String,
     newFrameFile: () -> File,
+    newReverseFile: () -> File,
     onSave: (String) -> Unit,
     onExported: (String) -> Unit,
     onClose: () -> Unit,
@@ -108,6 +120,7 @@ internal fun EditorPage(
     val layers = project.layers
     val clipsNow by rememberUpdatedState(clips)
     val layersNow by rememberUpdatedState(layers)
+    val overlaysNow by rememberUpdatedState(project.overlays)
     var selectedId by remember { mutableStateOf<Long?>(null) }
     val selected = layers.firstOrNull { it.id == selectedId }
     var pickLane by remember { mutableStateOf<Lane?>(null) }
@@ -116,7 +129,16 @@ internal fun EditorPage(
     val selectedOverlay = project.overlays.firstOrNull { it.id == selectedOverlayId }
     var editing by remember { mutableStateOf<Overlay?>(null) } // the text or picture whose panel is open
     var pickOverlay by remember { mutableStateOf(false) }
+    var overlayKind by remember { mutableStateOf(ClipKind.Video) }
     var askOverlayLength by remember { mutableStateOf(false) }
+    var askClear by remember { mutableStateOf(false) }
+    var fadeAfter by remember { mutableStateOf<Long?>(null) } // the clip whose transition is being chosen
+    var trim by remember { mutableStateOf<Trim?>(null) } // an end being dragged; saved when it is let go
+    var reversing by remember { mutableStateOf<Float?>(null) } // how far along, or null
+    var reverseJob by remember { mutableStateOf<Job?>(null) }
+    // One player for the sound of each video on top.
+    val topPlayers = remember { mutableMapOf<Long, ExoPlayer>() }
+    val topLoaded = remember { mutableMapOf<Long, String>() }
     var undoStack by remember { mutableStateOf(emptyList<String>()) }
     var redoStack by remember { mutableStateOf(emptyList<String>()) }
     var timeMs by remember { mutableLongStateOf(0L) }
@@ -171,10 +193,29 @@ internal fun EditorPage(
             transformer?.cancel()
             exo.release()
             lanePlayers.values.forEach { it.release() }
+            topPlayers.values.forEach { it.release() }
         }
     }
 
-    /** Keeps the Music and Voice previews in step with the main one. */
+    /** Plays [heard] on [player] in step with the playhead. [same] says the file is already loaded. */
+    fun follow(player: ExoPlayer, heard: Heard, same: Boolean) {
+        val layer = heard.layer
+        val offset = timeMs - layer.atMs
+        if (!same) {
+            val part = Clip(layer.id, layer.path, layer.name, layer.sourceDurationMs, layer.startMs, layer.endMs, kind = ClipKind.Audio)
+            player.setMediaItem(part.toMediaItem(), offset)
+            player.prepare()
+        } else if (!player.isPlaying && player.playbackState != Player.STATE_BUFFERING ||
+            player.playbackState == Player.STATE_READY && abs(player.currentPosition - offset) > MAX_DRIFT_MS
+        ) {
+            player.seekTo(offset)
+        }
+        // The preview can't go above 100%; the export can.
+        player.volume = min(1f, layer.volume) * fadeGain(offset, heard.lengthMs, layer.fadeInMs, layer.fadeOutMs)
+        player.play()
+    }
+
+    /** Keeps the Music and Voice previews, and the sound of videos on top, in step with the main one. */
     fun syncLanes() {
         val total = clipsNow.totalMs()
         lanePlayers.forEach { (lane, player) ->
@@ -187,23 +228,27 @@ internal fun EditorPage(
                 player.pause()
                 return@forEach
             }
-            val layer = heard.layer
-            val offset = timeMs - layer.atMs
-            val key = "${layer.path}|${layer.startMs}|${layer.endMs}"
-            if (loaded[lane] != key) {
-                loaded[lane] = key
-                val part = Clip(layer.id, layer.path, layer.name, layer.sourceDurationMs, layer.startMs, layer.endMs, kind = ClipKind.Audio)
-                player.setMediaItem(part.toMediaItem(), offset)
-                player.prepare()
-            } else if (!player.isPlaying && player.playbackState != Player.STATE_BUFFERING ||
-                player.playbackState == Player.STATE_READY && abs(player.currentPosition - offset) > MAX_DRIFT_MS
-            ) {
-                player.seekTo(offset)
-            }
-            // The preview can't go above 100%; the export can.
-            player.volume = min(1f, layer.volume) * fadeGain(offset, heard.lengthMs, layer.fadeInMs, layer.fadeOutMs)
-            player.play()
+            val key = "${heard.layer.path}|${heard.layer.startMs}|${heard.layer.endMs}"
+            follow(player, heard, loaded[lane] == key)
+            loaded[lane] = key
         }
+        val playingNow = if (exo.isPlaying) {
+            overlaysNow.filter { it.kind == OverlayKind.Video && it.volume > 0f && it.isShownAt(timeMs) }
+        } else {
+            emptyList()
+        }
+        playingNow.forEach { overlay ->
+            val player = topPlayers.getOrPut(overlay.id) {
+                ExoPlayer.Builder(context).build().also {
+                    it.trackSelectionParameters =
+                        it.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
+                }
+            }
+            val key = "${overlay.path}|${overlay.startMs}|${overlay.durationMs}|${overlay.atMs}"
+            follow(player, overlay.sound(overlay.durationMs), topLoaded[overlay.id] == key)
+            topLoaded[overlay.id] = key
+        }
+        topPlayers.forEach { (id, player) -> if (playingNow.none { it.id == id }) player.pause() }
     }
 
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
@@ -470,13 +515,14 @@ internal fun EditorPage(
     }
 
     /** Opens the panel for a new text or picture at the playhead; nothing is kept until it is applied. */
-    fun newOverlay(kind: OverlayKind, path: String = "") {
+    fun newOverlay(kind: OverlayKind, path: String = "", sourceMs: Long = 0L) {
         if (exo.isPlaying) exo.pause()
-        val (at, length) = overlaySpan(timeMs, clips.totalMs())
+        // A video is shown for as long as it is, or as much of it as fits.
+        val (at, length) = overlaySpan(timeMs, clips.totalMs(), if (kind == OverlayKind.Video) sourceMs else OVERLAY_DEFAULT_MS)
         val size = if (kind == OverlayKind.Text) TEXT_DEFAULT_SIZE else IMAGE_DEFAULT_SIZE
         selectedId = null
         selectedOverlayId = null
-        editing = Overlay(System.nanoTime(), kind, at, length, size, path = path)
+        editing = Overlay(System.nanoTime(), kind, at, length, size, path = path, sourceMs = sourceMs)
         if (!editing!!.isShownAt(timeMs)) setTime(at)
     }
 
@@ -491,6 +537,93 @@ internal fun EditorPage(
         editing = null
         updateOverlay(draft)
         selectedOverlayId = draft.id
+    }
+
+    /** The project as it would be with the end being dragged let go here. */
+    fun trimmed(now: Project, drag: Trim, pxPerMs: Float): Project {
+        val delta = (drag.px / pxPerMs).toLong()
+        return when (drag.kind) {
+            TrimKind.Clip -> now.copy(clips = now.clips.map { if (it.id == drag.id) it.trimmed(drag.atStart, delta) else it })
+            TrimKind.Sound -> now.copy(layers = now.layers.map { if (it.id == drag.id) it.trimmed(drag.atStart, delta) else it })
+            TrimKind.Top -> now.copy(overlays = now.overlays.map { if (it.id == drag.id) it.trimmed(drag.atStart, delta) else it })
+        }
+    }
+
+    /** Dragging a clip's start keeps the other clips still on screen, so the playhead moves over instead. */
+    fun timeWhileTrimming(now: Project, after: Project, drag: Trim): Long {
+        if (drag.kind != TrimKind.Clip || !drag.atStart) return timeMs
+        return timeMs + after.clips.totalMs() - now.clips.totalMs()
+    }
+
+    fun endTrim(pxPerMs: Float) {
+        val drag = trim ?: return
+        trim = null
+        val now = decodeProject(json)
+        val new = trimmed(now, drag, pxPerMs)
+        if (new == now) {
+            seekPreview(now.clips, timeMs)
+            return
+        }
+        var time = timeWhileTrimming(now, new, drag)
+        // The clip stays selected: the playhead stays inside it.
+        val index = new.clips.indexOfFirst { drag.kind == TrimKind.Clip && it.id == drag.id }
+        if (index >= 0) {
+            val from = new.clips.startOf(index)
+            time = time.coerceIn(from, from + (new.clips[index].timelineMs - 1).coerceAtLeast(0L))
+        }
+        save(new, time)
+        seekPreview(new.clips, timeMs)
+    }
+
+    /** While a clip's end is dragged, the preview shows the frame it now starts or ends on. */
+    fun showTrimmedEnd(pxPerMs: Float) {
+        val drag = trim ?: return
+        if (drag.kind != TrimKind.Clip) return
+        val now = decodeProject(json).clips
+        val index = now.indexOfFirst { it.id == drag.id }
+        val old = now.getOrNull(index) ?: return
+        val new = old.trimmed(drag.atStart, (drag.px / pxPerMs).toLong())
+        if (old.kind == ClipKind.Image) return
+        val into = if (drag.atStart) new.startMs - old.startMs else new.endMs - old.startMs - 30
+        exo.seekTo(index, into.coerceIn(0L, old.endMs - old.startMs))
+    }
+
+    fun reverseClip() {
+        val at = located ?: return
+        val clip = clips[at.index]
+        if (clip.endMs - clip.startMs > REVERSE_MAX_MS) {
+            toast("Only up to ${REVERSE_MAX_MS / 60_000} minutes can be reversed. Cut the clip shorter first.")
+            return
+        }
+        if (exo.isPlaying) exo.pause()
+        reversing = 0f
+        reverseJob = scope.launch {
+            // However this ends, cancelled or not, the progress box goes away.
+            try {
+                val output = newReverseFile()
+                val job = coroutineContext
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        writeReversed(clip.path, clip.startMs, clip.endMs, output, { !job.isActive }) { reversing = it }
+                        requireNotNull(readVideo(output.path)) { "The reversed video can't be read" }
+                    }
+                }
+                val made = result.getOrNull()
+                if (made == null) {
+                    output.delete()
+                    toast("Couldn't reverse this clip: ${result.exceptionOrNull()?.message ?: "unknown error"}")
+                } else {
+                    updateClip(clip.id) {
+                        it.copy(
+                            path = output.path, name = "${clip.name} (reversed)",
+                            sourceDurationMs = made.durationMs, startMs = 0L, endMs = made.durationMs,
+                        )
+                    }
+                }
+            } finally {
+                reversing = null
+            }
+        }
     }
 
     fun openPanel(which: Panel) {
@@ -541,7 +674,8 @@ internal fun EditorPage(
         list: List<Clip>,
         size: FrameSize?,
         output: File,
-        overlays: List<Pair<Overlay, Bitmap>> = emptyList(),
+        overlays: List<Pair<Overlay, Bitmap?>> = emptyList(),
+        topSounds: List<Heard> = emptyList(),
         done: () -> Unit,
     ) {
         val sounds = layers
@@ -563,7 +697,7 @@ internal fun EditorPage(
             })
         if (size != null) builder.setVideoMimeType(MimeTypes.VIDEO_H264)
         val built = builder.build()
-        runCatching { built.start(buildComposition(played, sounds, size, overlays), output.path) }
+        runCatching { built.start(buildComposition(played, sounds, size, overlays, topSounds), output.path) }
             .onSuccess {
                 rendering = output
                 transformer = built
@@ -584,14 +718,30 @@ internal fun EditorPage(
             val size = withContext(Dispatchers.IO) { outputSize(list, ratio, resolution) }
             val tops = project.overlays.filter { it.atMs < list.totalMs() }
             val drawn = withContext(Dispatchers.IO) {
-                if (size == null) emptyList() else tops.mapNotNull { o -> renderOverlay(o, size.width)?.let { o to it } }
+                if (size == null) {
+                    emptyList()
+                } else {
+                    tops.mapNotNull { o ->
+                        // A video's frames are read during the export; here its file only has to be there.
+                        if (o.kind == OverlayKind.Video) {
+                            if (File(o.path).isFile) o to null else null
+                        } else {
+                            renderOverlay(o, size.width)?.let { o to it }
+                        }
+                    }
+                }
+            }
+            val topSounds = withContext(Dispatchers.IO) {
+                val total = list.totalMs()
+                tops.filter { it.kind == OverlayKind.Video && it.volume > 0f && hasSound(it.path) }
+                    .map { it.sound(minOf(it.durationMs, total - it.atMs, it.longestMs)) }
             }
             preparing = false
             if (size != null && drawn.size < tops.size) {
-                toast("Couldn't draw a text or picture on top. Is its file still there?")
+                toast("Couldn't draw something on top. Is its file still there?")
                 return@launch
             }
-            render(list, size, output, drawn) {
+            render(list, size, output, drawn, topSounds) {
                 MediaScannerConnection.scanFile(context.applicationContext, arrayOf(output.path), null, null)
                 toast("Saved ${output.name} in Movies/Edited")
                 onExported(latestJson)
@@ -659,7 +809,7 @@ internal fun EditorPage(
     val density = LocalDensity.current
     val dpPerSecond = (if (audioOnly) AUDIO_DP_PER_SECOND else DP_PER_SECOND) * zoom
     val pxPerMs = with(density) { dpPerSecond.dp.toPx() } / 1000f
-    val canExport = clips.isNotEmpty() && transformer == null && !saving && !preparing
+    val canExport = clips.isNotEmpty() && transformer == null && !saving && !preparing && reversing == null
     // The shape of the finished picture, for the preview.
     val visual = clips.firstOrNull { it.kind != ClipKind.Audio }?.path
     val shape by produceState<FrameSize?>(null, visual, project.ratio) {
@@ -692,7 +842,7 @@ internal fun EditorPage(
             selectedId != null -> selectedId = null
             selectedOverlayId != null -> selectedOverlayId = null
             menu != Menu.Root -> menu = Menu.Root
-            transformer == null && !saving && !preparing -> onClose()
+            transformer == null && !saving && !preparing && reversing == null -> onClose()
         }
     }
 
@@ -701,7 +851,7 @@ internal fun EditorPage(
             EditorTopBar(
                 resolution = project.resolution.takeUnless { audioOnly },
                 exportEnabled = canExport,
-                onClose = { if (transformer == null && !saving && !preparing) onClose() },
+                onClose = { if (transformer == null && !saving && !preparing && reversing == null) onClose() },
                 onHelp = { help = true },
                 onResolution = { save(decodeProject(json).copy(resolution = it)) },
                 onExport = { askExport = true },
@@ -732,17 +882,22 @@ internal fun EditorPage(
                             OverlayLayer(
                                 overlays = tops.filter { it.id == draftTop?.id || it.isShownAt(at) },
                                 selectedId = draftTop?.id ?: selectedOverlayId.takeUnless { fullscreen },
+                                timeMs = { timeMs },
                                 onSelect = { if (editing == null && panel == null) selectOverlay(it) },
-                                onMove = { id, x, y ->
+                                onChange = { changed ->
                                     val open = editing
-                                    if (open != null && open.id == id) {
-                                        editing = open.copy(x = x, y = y)
+                                    if (open != null && open.id == changed.id) {
+                                        editing = changed
                                     } else if (open == null) {
-                                        decodeProject(json).overlays.firstOrNull { it.id == id }?.let { updateOverlay(it.copy(x = x, y = y)) }
+                                        updateOverlay(changed)
                                     }
                                 },
                                 modifier = Modifier.matchParentSize(),
                             )
+                            clips.fadings().forEach { fading ->
+                                val amount = fading.amountAt(timeMs)
+                                if (amount > 0f) Box(Modifier.matchParentSize().background(Color(fading.color).copy(alpha = amount)))
+                            }
                         }
                     }
                 }
@@ -773,10 +928,12 @@ internal fun EditorPage(
                 AdjustPanel(draft, { draft = it }, { panel = null }, { applyLook(true) }, { applyLook(false) })
             }
         } else if (!fullscreen) {
+            val drag = trim
+            val drawn = if (drag == null) project else trimmed(project, drag, pxPerMs)
             Timeline(
                 state = TimelineState(
-                    project = project,
-                    timeMs = timeMs,
+                    project = drawn,
+                    timeMs = if (drag == null) timeMs else timeWhileTrimming(project, drawn, drag),
                     pxPerMs = pxPerMs,
                     selectedClip = located?.index?.takeIf { menu == Menu.Edit && selected == null && selectedOverlay == null },
                     selectedLayer = selected?.id,
@@ -805,6 +962,19 @@ internal fun EditorPage(
                     addSound = { pick(Lane.Music) },
                     mute = { save(decodeProject(json).copy(muted = !project.muted)) },
                     cover = { setCover() },
+                    transition = { index ->
+                        if (exo.isPlaying) exo.pause()
+                        fadeAfter = clips.getOrNull(index)?.id
+                    },
+                    trimStart = { kind, id, atStart ->
+                        if (exo.isPlaying) exo.pause()
+                        trim = Trim(kind, id, atStart, 0f)
+                    },
+                    trimBy = { dx ->
+                        trim?.let { trim = it.copy(px = it.px + dx) }
+                        showTrimmedEnd(pxPerMs)
+                    },
+                    trimEnd = { endTrim(pxPerMs) },
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -832,13 +1002,13 @@ internal fun EditorPage(
                 selectedOverlay != null -> listOf(
                     Tool("Edit", CoreR.drawable.ic_s_edit) { editOverlay(selectedOverlay) },
                     Tool("Move here", R.drawable.ic_ws_move_here) {
-                        updateOverlay(selectedOverlay.copy(atMs = overlaySpan(timeMs, clips.totalMs()).first))
+                        updateOverlay(selectedOverlay.copy(atMs = overlaySpan(timeMs, clips.totalMs(), selectedOverlay.durationMs).first))
                     },
                     Tool("Start here", R.drawable.ic_ws_cut_before) {
-                        selectedOverlay.startingAt(timeMs)?.let { updateOverlay(it) } ?: toast("Move the playhead before its end")
+                        selectedOverlay.startingAt(timeMs)?.let { updateOverlay(it) } ?: toast("It can't start at the playhead")
                     },
                     Tool("End here", R.drawable.ic_ws_cut_after) {
-                        selectedOverlay.endingAt(timeMs)?.let { updateOverlay(it) } ?: toast("Move the playhead after its start")
+                        selectedOverlay.endingAt(timeMs)?.let { updateOverlay(it) } ?: toast("It can't end at the playhead")
                     },
                     Tool("Length", R.drawable.ic_ws_length) { askOverlayLength = true },
                     Tool("Duplicate", CoreR.drawable.ic_s_copy) {
@@ -872,6 +1042,7 @@ internal fun EditorPage(
                         Tool("Duplicate", CoreR.drawable.ic_s_copy, hasClip) { duplicateClip() },
                         Tool("Replace", R.drawable.ic_ws_replace, hasClip) { replacing = current?.id },
                         Tool("Freeze", R.drawable.ic_ws_freeze, video) { freezeFrame() },
+                        Tool("Reverse", R.drawable.ic_ws_reverse, video) { reverseClip() },
                         Tool("Extract audio", R.drawable.ic_ws_music, video) { extractSound() },
                         Tool("Move left", CoreR.drawable.ic_s_prev, hasClip && (located?.index ?: 0) > 0) { move(-1) },
                         Tool("Move right", CoreR.drawable.ic_s_next, hasClip && (located?.index ?: 0) < clips.lastIndex) { move(1) },
@@ -895,7 +1066,7 @@ internal fun EditorPage(
                     if (audioOnly) null else Tool("Overlay", R.drawable.ic_ws_overlay, hasClip) { pickOverlay = true },
                     if (audioOnly) null else Tool("Aspect ratio", R.drawable.ic_ws_ratio, hasClip) { menu = Menu.Ratio },
                     Tool("Clear", CoreR.drawable.ic_s_clear_all, clips.isNotEmpty() || layers.isNotEmpty() || project.overlays.isNotEmpty()) {
-                        save(decodeProject(json).copy(clips = emptyList(), layers = emptyList(), overlays = emptyList()), 0L)
+                        askClear = true
                     },
                 )
             }
@@ -912,7 +1083,7 @@ internal fun EditorPage(
     }
 
     // While saving or exporting, the screen must not be swapped for another one.
-    val busy = transformer != null || saving || preparing
+    val busy = transformer != null || saving || preparing || reversing != null
     DisposableEffect(busy) {
         onBusy(busy)
         onDispose { onBusy(false) }
@@ -937,25 +1108,34 @@ internal fun EditorPage(
 
     if (pickOverlay) {
         MediaPickerDialog(
-            kind = ClipKind.Image,
+            kind = overlayKind,
             lane = null,
-            onKind = {},
+            onKind = { overlayKind = it },
             onPick = { picked ->
                 pickOverlay = false
-                picked.firstOrNull()?.let { newOverlay(OverlayKind.Image, it.path) }
+                picked.firstOrNull()?.let {
+                    if (it.kind == ClipKind.Video) {
+                        newOverlay(OverlayKind.Video, it.path, it.sourceDurationMs)
+                    } else {
+                        newOverlay(OverlayKind.Image, it.path)
+                    }
+                }
             },
             onDismiss = { pickOverlay = false },
             single = "Add on top",
+            kinds = listOf(ClipKind.Video, ClipKind.Image),
         )
     }
 
     if (askOverlayLength && selectedOverlay != null) {
         var seconds by remember(selectedOverlay.id) { mutableFloatStateOf(selectedOverlay.durationMs / 1000f) }
-        val longest = (maxOf(30_000L, clips.totalMs(), selectedOverlay.durationMs)) / 1000f
+        val longest = minOf(selectedOverlay.longestMs, maxOf(30_000L, clips.totalMs(), selectedOverlay.durationMs)) / 1000f
         AlertDialog(
             onDismissRequest = { askOverlayLength = false },
-            title = { Text("Show for ${String.format(Locale.US, "%.1f", seconds)} s") },
-            text = { Slider(value = seconds, onValueChange = { seconds = it }, valueRange = 0.3f..longest) },
+            title = { Text("Show for") },
+            text = {
+                NumberField("Seconds", seconds, 0.3f..maxOf(0.3f, longest), { seconds = it }, step = 0.1f, decimals = 1)
+            },
             confirmButton = {
                 TextButton(onClick = {
                     askOverlayLength = false
@@ -1016,8 +1196,10 @@ internal fun EditorPage(
         var seconds by remember(current.id) { mutableFloatStateOf(current.timelineMs / 1000f) }
         AlertDialog(
             onDismissRequest = { askLength = false },
-            title = { Text("Show this picture for ${String.format(Locale.US, "%.1f", seconds)} s") },
-            text = { Slider(value = seconds, onValueChange = { seconds = it }, valueRange = 0.5f..30f) },
+            title = { Text("Show this picture for") },
+            text = {
+                NumberField("Seconds", seconds, 0.5f..IMAGE_MAX_MS / 1000f, { seconds = it }, step = 0.5f, decimals = 1)
+            },
             confirmButton = {
                 TextButton(onClick = {
                     askLength = false
@@ -1061,17 +1243,17 @@ internal fun EditorPage(
         var volume by remember(selected?.id ?: current?.id) { mutableFloatStateOf(old) }
         AlertDialog(
             onDismissRequest = { askVolume = false },
-            title = { Text("Volume: ${(volume * 100).roundToInt()}%") },
+            title = { Text("Volume") },
             text = {
                 Column {
-                    Slider(value = volume, onValueChange = { volume = it }, valueRange = 0f..2f)
+                    NumberField("Volume", volume * 100, 0f..200f, { volume = it / 100 }, step = 5f, unit = "%")
                     Text("The preview plays at most 100%; the export applies the full value.", style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     askVolume = false
-                    val new = (volume * 20).roundToInt() / 20f
+                    val new = (volume * 100).roundToInt() / 100f
                     if (selected != null) {
                         updateLayer(selected.copy(volume = new))
                     } else {
@@ -1095,10 +1277,8 @@ internal fun EditorPage(
             title = { Text("Fade") },
             text = {
                 Column {
-                    Text("Fade in: ${String.format(Locale.US, "%.1f", fadeIn)} s")
-                    Slider(value = fadeIn, onValueChange = { fadeIn = it }, valueRange = 0f..longest)
-                    Text("Fade out: ${String.format(Locale.US, "%.1f", fadeOut)} s")
-                    Slider(value = fadeOut, onValueChange = { fadeOut = it }, valueRange = 0f..longest)
+                    NumberField("Fade in", fadeIn, 0f..longest, { fadeIn = it }, step = 0.1f, decimals = 1, unit = "s")
+                    NumberField("Fade out", fadeOut, 0f..longest, { fadeOut = it }, step = 0.1f, decimals = 1, unit = "s")
                 }
             },
             confirmButton = {
@@ -1110,6 +1290,72 @@ internal fun EditorPage(
                 }) { Text("Apply") }
             },
             dismissButton = { TextButton(onClick = { askFade = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (askClear) {
+        AlertDialog(
+            onDismissRequest = { askClear = false },
+            title = { Text("Clear the whole project?") },
+            text = { Text("All clips, sounds, text and pictures on top are removed from the timeline. Your files are not deleted.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    askClear = false
+                    save(decodeProject(json).copy(clips = emptyList(), layers = emptyList(), overlays = emptyList()), 0L)
+                }) { Text("Clear") }
+            },
+            dismissButton = { TextButton(onClick = { askClear = false }) { Text("Cancel") } },
+        )
+    }
+
+    clips.firstOrNull { it.id == fadeAfter }?.let { clip ->
+        var kind by remember(clip.id) { mutableIntStateOf(clip.transition) }
+        var seconds by remember(clip.id) { mutableFloatStateOf(clip.transitionMs / 1000f) }
+        fun apply(all: Boolean) {
+            fadeAfter = null
+            val length = (seconds * 10).roundToInt() * 100L
+            val now = decodeProject(json).clips
+            // "All" means between the clips; a fade out at the very end is only set on the last clip itself.
+            val new = now.mapIndexed { i, it ->
+                if (it.id == clip.id || all && i < now.lastIndex) it.copy(transition = kind, transitionMs = length) else it
+            }
+            if (new != now) commit(new)
+        }
+        AlertDialog(
+            onDismissRequest = { fadeAfter = null },
+            title = { Text(if (clip.id == clips.last().id) "Fade out at the end" else "Transition") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("None" to TRANSITION_NONE, "Black" to TRANSITION_BLACK, "White" to TRANSITION_WHITE)
+                            .forEach { (label, value) ->
+                                FilterChip(selected = kind == value, onClick = { kind = value }, label = { Text(label) })
+                            }
+                    }
+                    if (kind != TRANSITION_NONE) {
+                        NumberField("Length", seconds, 0.2f..3f, { seconds = it }, step = 0.1f, decimals = 1, unit = "s")
+                    }
+                    TextButton(onClick = { apply(true) }, enabled = clips.size > 1) { Text("Use between all clips") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { apply(false) }) { Text("Apply") } },
+            dismissButton = { TextButton(onClick = { fadeAfter = null }) { Text("Cancel") } },
+        )
+    }
+
+    reversing?.let { done ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Reversing") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LinearProgressIndicator(progress = { done }, modifier = Modifier.fillMaxWidth())
+                    Text("${(done * 100).roundToInt()}%")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { reverseJob?.cancel() }) { Text("Cancel") }
+            },
         )
     }
 

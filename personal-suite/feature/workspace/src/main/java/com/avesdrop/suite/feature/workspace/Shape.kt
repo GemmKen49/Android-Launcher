@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.workspace
 
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -73,6 +74,48 @@ internal fun dragCorner(crop: CropFractions, left: Boolean, top: Boolean, dx: Fl
     return box(x to y, fixedX to fixedY)
 }
 
+/**
+ * Which edges of the crop frame a touch at ([x], [y]) takes hold of: first true for the left edge and false for the
+ * right, second true for the top and false for the bottom, null for neither. Both make a corner; none moves the frame.
+ */
+internal fun grabbedEdges(
+    x: Float, y: Float,
+    left: Float, top: Float, right: Float, bottom: Float,
+    reach: Float,
+): Pair<Boolean?, Boolean?> {
+    // Only near the frame's own sides, not on their continuation across the picture.
+    val besideX = x > left - reach && x < right + reach
+    val besideY = y > top - reach && y < bottom + reach
+    fun pick(at: Float, first: Float, second: Float): Boolean? {
+        val a = abs(at - first)
+        val b = abs(at - second)
+        return if (minOf(a, b) > reach) null else a <= b
+    }
+    return (if (besideY) pick(x, left, right) else null) to (if (besideX) pick(y, top, bottom) else null)
+}
+
+/** [crop] after dragging what [grabbedEdges] found by ([dx], [dy]), keeping [shape] when it is set. */
+internal fun dragEdges(
+    crop: CropFractions,
+    edges: Pair<Boolean?, Boolean?>,
+    dx: Float,
+    dy: Float,
+    shape: Float?,
+): CropFractions {
+    val (left, top) = edges
+    if (left == null && top == null) return moveCrop(crop, dx, dy)
+    if (shape == null) {
+        // Free: a side moves only itself.
+        return dragCorner(crop, left ?: false, top ?: false, if (left == null) 0f else dx, if (top == null) 0f else dy, null)
+    }
+    // A locked shape can't move one side alone, so a side drags a corner, the other direction following.
+    return when {
+        left != null && top != null -> dragCorner(crop, left, top, dx, dy, shape)
+        left != null -> dragCorner(crop, left, false, dx, (if (left) -dx else dx) / shape, shape)
+        else -> dragCorner(crop, false, top!!, (if (top) -dy else dy) * shape, dy, shape)
+    }
+}
+
 /** [crop] moved as a whole, staying inside the picture. */
 internal fun moveCrop(crop: CropFractions, dx: Float, dy: Float): CropFractions {
     val x = dx.coerceIn(-crop.left, 1f - crop.right)
@@ -88,9 +131,13 @@ internal fun List<Clip>.insertingAt(index: Int, sourcePointMs: Long, extra: Clip
     val result = toMutableList()
     when {
         sourcePointMs - clip.startMs < MIN_CLIP_MS -> result.add(index, extra)
-        clip.endMs - sourcePointMs < MIN_CLIP_MS -> result.add(index + 1, extra)
+        clip.endMs - sourcePointMs < MIN_CLIP_MS -> {
+            // The fade now follows what was added.
+            result[index] = clip.copy(transition = TRANSITION_NONE)
+            result.add(index + 1, extra.copy(transition = clip.transition, transitionMs = clip.transitionMs))
+        }
         else -> {
-            result[index] = clip.copy(endMs = sourcePointMs)
+            result[index] = clip.copy(endMs = sourcePointMs, transition = TRANSITION_NONE)
             result.add(index + 1, extra)
             result.add(index + 2, clip.copy(id = extra.id + 1, startMs = sourcePointMs))
         }
@@ -100,7 +147,10 @@ internal fun List<Clip>.insertingAt(index: Int, sourcePointMs: Long, extra: Clip
 
 /** [new] in the place of [old]: as long on the timeline where the new file allows, with the same edits. */
 internal fun replacement(old: Clip, new: Clip): Clip {
-    val kept = new.copy(turns = old.turns, mirror = old.mirror, look = old.look)
+    val kept = new.copy(
+        turns = old.turns, mirror = old.mirror, look = old.look,
+        transition = old.transition, transitionMs = old.transitionMs,
+    )
     return if (new.kind == ClipKind.Image) {
         kept.copy(startMs = 0L, endMs = old.timelineMs.coerceIn(MIN_CLIP_MS, IMAGE_MAX_MS))
     } else {

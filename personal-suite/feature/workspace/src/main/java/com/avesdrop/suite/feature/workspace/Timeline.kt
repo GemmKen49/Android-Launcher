@@ -1,6 +1,7 @@
 package com.avesdrop.suite.feature.workspace
 
 import java.io.File
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -74,7 +75,13 @@ internal class TimelineActions(
     val addSound: () -> Unit,
     val mute: () -> Unit,
     val cover: () -> Unit,
+    val transition: (Int) -> Unit, // the fade after that clip
+    val trimStart: (TrimKind, Long, Boolean) -> Unit, // true: its start is dragged, false: its end
+    val trimBy: (Float) -> Unit, // pixels, to the right is positive
+    val trimEnd: () -> Unit,
 )
+
+internal enum class TrimKind { Clip, Sound, Top }
 
 /** Puts a child at [x] pixels and [top], at exactly the size it asks for, even past the edges of the timeline. */
 private fun Modifier.at(x: Float, top: Dp): Modifier = this
@@ -109,6 +116,8 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                     var active = false
                     do {
                         val event = awaitPointerEvent()
+                        // A trim handle has taken this touch.
+                        if (!active && event.changes.any { it.isConsumed }) break
                         val fingers = event.changes.count { it.pressed }
                         val pan = event.calculatePan().x
                         moved += pan
@@ -310,6 +319,65 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
             }
         }
 
+        // Between the clips: the fade from one to the next.
+        if (!clips.isAudioOnly) {
+            var end = 0L
+            clips.forEachIndexed { index, clip ->
+                end += clip.timelineMs
+                val x = xOf(end)
+                val beside = state.selectedClip == index || state.selectedClip == index + 1 // the handles are there
+                if (!beside && x > -tile && x < width + tile) {
+                    key("fade", clip.id) {
+                        val half = with(density) { 11.dp.toPx() }
+                        Box(
+                            Modifier
+                                .at(x - half, TRACK_TOP + 17.dp)
+                                .size(22.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(if (clip.transition == TRANSITION_NONE) Color.White else MaterialTheme.colorScheme.primary)
+                                .clickable { latest.transition(index) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(Modifier.width(2.dp).height(12.dp).background(Color.Black))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Handles on both ends of what is selected, to drag its start and end.
+        @Composable
+        fun handles(kind: TrimKind, id: Long, fromMs: Long, untilMs: Long, top: Dp, height: Dp) {
+            val wide = with(density) { 24.dp.toPx() }
+            listOf(true, false).forEach { atStart ->
+                val x = xOf(if (atStart) fromMs else untilMs)
+                if (x > -wide && x < width + wide) {
+                    key(kind, id, atStart) {
+                        TrimHandle(if (atStart) x - wide else x, top, height, { latest.trimStart(kind, id, atStart) }, latest)
+                    }
+                }
+            }
+        }
+        state.selectedClip?.let { index ->
+            clips.getOrNull(index)?.let { clip ->
+                val from = clips.startOf(index)
+                handles(TrimKind.Clip, clip.id, from, from + clip.timelineMs, TRACK_TOP, TRACK_HEIGHT)
+            }
+        }
+        project.layers.firstOrNull { it.id == state.selectedLayer }?.let { layer ->
+            val length = project.layers.heard(layer.lane, total).firstOrNull { it.layer.id == layer.id }?.lengthMs
+                ?: layer.lengthMs
+            handles(
+                TrimKind.Sound, layer.id, layer.atMs, layer.atMs + length,
+                SOUND_TOP + SOUND_STEP * Lane.entries.indexOf(layer.lane), SOUND_HEIGHT,
+            )
+        }
+        project.overlays.firstOrNull { it.id == state.selectedOverlay }?.let { overlay ->
+            rows[overlay.id]?.let { row ->
+                handles(TrimKind.Top, overlay.id, overlay.atMs, overlay.endAtMs, soundsHeight + OVERLAY_STEP * row, OVERLAY_HEIGHT)
+            }
+        }
+
         // The playhead, and the button that adds to the end, which stays put.
         Box(Modifier.align(Alignment.TopCenter).padding(top = 22.dp).width(2.dp).fillMaxHeight().background(Color.White))
         Box(
@@ -324,6 +392,41 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
         ) {
             Icon(painterResource(com.avesdrop.suite.core.R.drawable.ic_s_add), contentDescription = "Add", tint = Color.Black)
         }
+    }
+}
+
+/** A grip at one end of the selected item. Its drag is its own: the timeline does not move with it. */
+@Composable
+private fun TrimHandle(x: Float, top: Dp, height: Dp, onStart: () -> Unit, actions: TimelineActions) {
+    val start by rememberUpdatedState(onStart)
+    val latest by rememberUpdatedState(actions)
+    Box(
+        Modifier
+            .at(x, top)
+            .width(24.dp)
+            .height(height)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.White)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    start()
+                    try {
+                        do {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            latest.trimBy(change.positionChange().x)
+                            change.consume()
+                        } while (change.pressed)
+                    } finally {
+                        latest.trimEnd()
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.width(3.dp).height(14.dp).background(Color.Black))
     }
 }
 

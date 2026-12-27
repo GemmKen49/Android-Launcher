@@ -704,7 +704,7 @@ private fun EditorBody(
             EditTool.Draw -> Column {
                 ColorRow(brushColor) { brushColor = it }
                 Column(Modifier.padding(horizontal = 16.dp)) {
-                    LabeledSlider("Brush", brushSize, 0.003f..0.04f) { brushSize = it }
+                    NumberField("Brush", brushSize * 1000, 3f..40f, { brushSize = it / 1000 })
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     TextButton(
@@ -743,10 +743,11 @@ private fun EditorBody(
                     updateSelectedNote { it.copy(color = picked) }
                 }
                 Column(Modifier.padding(horizontal = 16.dp)) {
-                    LabeledSlider("Size", selected?.size ?: textSize, 0.02f..0.2f) { value ->
+                    NumberField("Size", (selected?.size ?: textSize) * 100, 2f..20f, { percent ->
+                        val value = percent / 100
                         textSize = value
                         updateSelectedNote { it.copy(size = value) }
-                    }
+                    }, unit = "%")
                 }
             }
         }

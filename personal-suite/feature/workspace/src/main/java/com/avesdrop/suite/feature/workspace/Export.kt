@@ -11,6 +11,8 @@ import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.OverlaySettings
+import androidx.media3.common.VideoFrameProcessingException
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.StaticOverlaySettings
@@ -136,13 +138,15 @@ private fun layerSequence(heard: List<Heard>): EditedMediaItemSequence {
  * The timeline as a Media3 Composition: every clip trimmed, with its speed and volume, one after the other, and the
  * Music and Voice tracks mixed underneath.
  * [size] is the picture size every clip is fitted into (letterboxed when its shape differs); null for audio.
- * [overlays] are drawn over the finished picture, each with its drawing made for that size.
+ * [overlays] are drawn over the finished picture, text and pictures with their drawing made for that size; [sounds]
+ * are those of the videos among them.
  */
 internal fun buildComposition(
     clips: List<Clip>,
     layers: List<AudioLayer>,
     size: FrameSize?,
-    overlays: List<Pair<Overlay, Bitmap>> = emptyList(),
+    overlays: List<Pair<Overlay, Bitmap?>> = emptyList(),
+    sounds: List<Heard> = emptyList(),
 ): Composition {
     val audioOnly = clips.isAudioOnly
     val items = clips.map { clip ->
@@ -187,33 +191,89 @@ internal fun buildComposition(
         val heard = layers.heard(lane, total)
         if (heard.isNotEmpty()) sequences += layerSequence(heard)
     }
+    // Each sound of a video on top is a track of its own, as they may overlap.
+    sounds.forEach { sequences += layerSequence(listOf(it)) }
     val composition = Composition.Builder(sequences)
-    if (size != null && overlays.isNotEmpty()) {
+    if (size != null) {
         // These come after each clip's own effects, so they see the whole picture and the time on the timeline.
+        val tops: List<TextureOverlay> = overlays.mapNotNull { (overlay, picture) ->
+            when {
+                overlay.kind == OverlayKind.Video -> VideoOnTop(overlay, size.width)
+                picture != null -> PictureOnTop(overlay, picture)
+                else -> null
+            }
+        } + clips.fadings().map { FadeOnTop(it, size) } // the fades cover everything
         // One effect takes only so many, hence the groups.
-        val effects: List<Effect> = overlays.map { (overlay, picture) -> TimedOverlay(overlay, picture) }
-            .chunked(8)
-            .map { OverlayEffect(it) }
-        composition.setEffects(Effects(emptyList(), effects))
+        val effects: List<Effect> = tops.chunked(8).map { OverlayEffect(it) }
+        if (effects.isNotEmpty()) composition.setEffects(Effects(emptyList(), effects))
     }
     return composition.build()
 }
 
-/** An overlay's drawing, visible only during its time. */
-private class TimedOverlay(private val overlay: Overlay, private val picture: Bitmap) : BitmapOverlay() {
-    private val shown = settings(1f)
-    private val hidden = settings(0f)
+// Places are fractions from the top left here, but run from -1 to 1 and upwards there; turning is the other way too.
+private fun placed(overlay: Overlay, alpha: Float): OverlaySettings = StaticOverlaySettings.Builder()
+    .setAlphaScale(alpha)
+    .setBackgroundFrameAnchor(overlay.x * 2 - 1, 1 - overlay.y * 2)
+    .setOverlayFrameAnchor(0f, 0f)
+    .setRotationDegrees(-overlay.rotation)
+    .build()
 
-    // Places are fractions from the top left here, but run from -1 to 1 and upwards there; turning is the other way too.
-    private fun settings(alpha: Float): OverlaySettings = StaticOverlaySettings.Builder()
-        .setAlphaScale(alpha)
-        .setBackgroundFrameAnchor(overlay.x * 2 - 1, 1 - overlay.y * 2)
-        .setOverlayFrameAnchor(0f, 0f)
-        .setRotationDegrees(-overlay.rotation)
-        .build()
+/** A text or picture, visible only during its time. */
+private class PictureOnTop(private val overlay: Overlay, private val picture: Bitmap) : BitmapOverlay() {
+    private val shown = placed(overlay, 1f)
+    private val hidden = placed(overlay, 0f)
 
     override fun getBitmap(presentationTimeUs: Long): Bitmap = picture
 
     override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
         if (overlay.isShownAt(presentationTimeUs / 1000)) shown else hidden
+}
+
+/** A video on top: the frame for each moment is decoded as the export reaches it. */
+private class VideoOnTop(private val overlay: Overlay, frameWidth: Int) : BitmapOverlay() {
+    private val width = even((overlay.size * frameWidth).roundToInt().coerceAtMost(4096))
+    private val shown = placed(overlay, 1f)
+    private val hidden = placed(overlay, 0f)
+    private val nothing = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+    private var reader: FrameReader? = null
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap {
+        val timeMs = presentationTimeUs / 1000
+        if (!overlay.isShownAt(timeMs)) {
+            // Its time is over, so its decoder is given back for others to use.
+            if (timeMs >= overlay.endAtMs) close()
+            return nothing
+        }
+        try {
+            val open = reader ?: FrameReader(overlay.path, overlay.keyColor, overlay.keyStrength).also { reader = it }
+            return open.frameAt((overlay.startMs + timeMs - overlay.atMs) * 1000, width) ?: nothing
+        } catch (e: Exception) {
+            throw VideoFrameProcessingException(e)
+        }
+    }
+
+    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
+        if (overlay.isShownAt(presentationTimeUs / 1000)) shown else hidden
+
+    private fun close() {
+        reader?.close()
+        reader = null
+    }
+
+    override fun release() {
+        super.release()
+        close()
+    }
+}
+
+/** A plain color over the whole picture, coming and going. */
+private class FadeOnTop(private val fading: Fading, private val frame: FrameSize) : BitmapOverlay() {
+    private val color = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply { eraseColor(fading.color) }
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap = color
+
+    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = StaticOverlaySettings.Builder()
+        .setAlphaScale(fading.amountAt(presentationTimeUs / 1000))
+        .setScale(frame.width / 2f, frame.height / 2f)
+        .build()
 }
