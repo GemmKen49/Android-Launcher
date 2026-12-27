@@ -40,6 +40,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,6 +51,9 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 private const val DP_PER_SECOND = 50f
+
+/** The longer side of a cover picture put into an exported video. */
+private const val COVER_SIDE = 1280
 
 /** Songs are minutes long, so their timeline is drawn tighter. */
 private const val AUDIO_DP_PER_SECOND = 12f
@@ -129,6 +135,8 @@ internal fun EditorPage(
     val selectedOverlay = project.overlays.firstOrNull { it.id == selectedOverlayId }
     var editing by remember { mutableStateOf<Overlay?>(null) } // the text or picture whose panel is open
     var pickOverlay by remember { mutableStateOf(false) }
+    var pickingColor by remember { mutableStateOf(false) } // tapping the picture picks the green screen color
+    LaunchedEffect(editing?.id) { pickingColor = false }
     var overlayKind by remember { mutableStateOf(ClipKind.Video) }
     var askOverlayLength by remember { mutableStateOf(false) }
     var askClear by remember { mutableStateOf(false) }
@@ -173,6 +181,11 @@ internal fun EditorPage(
     var askSpeed by remember { mutableStateOf(false) }
     var askVolume by remember { mutableStateOf(false) }
     var askExport by remember { mutableStateOf(false) }
+    var exportName by remember { mutableStateOf("") }
+    var videoFormat by remember { mutableStateOf(VIDEO_MP4) }
+    var soundFormat by remember { mutableStateOf(0) }
+    var converting by remember { mutableStateOf<Job?>(null) }
+    var convertProgress by remember { mutableFloatStateOf(0f) }
     var transformer by remember { mutableStateOf<Transformer?>(null) }
     var exportProgress by remember { mutableFloatStateOf(0f) }
 
@@ -676,6 +689,7 @@ internal fun EditorPage(
         output: File,
         overlays: List<Pair<Overlay, Bitmap?>> = emptyList(),
         topSounds: List<Heard> = emptyList(),
+        videoMime: String = MimeTypes.VIDEO_H264,
         done: () -> Unit,
     ) {
         val sounds = layers
@@ -695,7 +709,7 @@ internal fun EditorPage(
                     toast("Export failed: ${exportException.message ?: exportException.errorCodeName}")
                 }
             })
-        if (size != null) builder.setVideoMimeType(MimeTypes.VIDEO_H264)
+        if (size != null) builder.setVideoMimeType(videoMime)
         val built = builder.build()
         runCatching { built.start(buildComposition(played, sounds, size, overlays, topSounds), output.path) }
             .onSuccess {
@@ -705,16 +719,57 @@ internal fun EditorPage(
             .onFailure { toast("Export failed: ${it.message}") }
     }
 
-    fun exportVideo() {
+    /**
+     * The second half of an export: what Transformer can't do itself. [convert] may put the result at [output] and delete
+     * [rendered]; if it leaves [rendered], that becomes the result. It returns a remark for the message, or null.
+     */
+    fun finishExport(
+        rendered: File,
+        output: File,
+        done: String,
+        convert: ((cancelled: () -> Boolean, progress: (Float) -> Unit) -> String?),
+    ) {
+        convertProgress = 0f
+        converting = scope.launch {
+            try {
+                val note = withContext(Dispatchers.IO) {
+                    val note = convert({ !isActive }, { convertProgress = it.coerceIn(0f, 1f) })
+                    // Nothing left to move when [convert] has put the result in place itself.
+                    if (rendered.isFile && !rendered.renameTo(output)) rendered.copyTo(output, overwrite = true)
+                    MediaScannerConnection.scanFile(context.applicationContext, arrayOf(output.path), null, null)
+                    note
+                }
+                toast(if (note == null) done else "$done, $note")
+                onExported(latestJson)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Cancelling also surfaces as a failure of whatever was being done.
+                if (isActive) toast("Couldn't save: ${e.message ?: "unknown error"}")
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    rendered.delete()
+                }
+                converting = null
+            }
+        }
+    }
+
+    fun exportVideo(format: Int, typed: String) {
         val list = clips
         if (list.isEmpty()) return
-        val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Edited").apply { mkdirs() }
+        val gif = format == VIDEO_GIF
+        // A GIF is a picture to the rest of the phone.
+        val place = if (gif) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_MOVIES
+        val folder = File(Environment.getExternalStoragePublicDirectory(place), "Edited").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val output = File(folder, "edit_$stamp.mp4")
+        val output = freeFile(folder, cleanName(typed).ifEmpty { "edit_$stamp" }, VIDEO_FORMATS[format].extension)
+        val convertedLater = format == VIDEO_WEBM || gif
+        val rendered = File(if (convertedLater) context.cacheDir else folder, ".render_${System.nanoTime()}.mp4")
         preparing = true
         scope.launch {
             val ratio = project.ratio
-            val resolution = project.resolution
+            val resolution = if (gif) RESOLUTIONS.minOf { it } else project.resolution
             val size = withContext(Dispatchers.IO) { outputSize(list, ratio, resolution) }
             val tops = project.overlays.filter { it.atMs < list.totalMs() }
             val drawn = withContext(Dispatchers.IO) {
@@ -741,10 +796,43 @@ internal fun EditorPage(
                 toast("Couldn't draw something on top. Is its file still there?")
                 return@launch
             }
-            render(list, size, output, drawn, topSounds) {
-                MediaScannerConnection.scanFile(context.applicationContext, arrayOf(output.path), null, null)
-                toast("Saved ${output.name} in Movies/Edited")
-                onExported(latestJson)
+            val coverPath = project.coverPath
+            val coverMs = project.coverMs
+            val mime = if (format == VIDEO_HEVC) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
+            render(list, size, rendered, drawn, topSounds, mime) {
+                finishExport(rendered, output, "Saved ${output.name} in $place/Edited") { cancelled, progress ->
+                    // The chosen cover, as it looks in the finished video; from its own file if that part was cut away.
+                    val cover = if (coverPath.isEmpty()) {
+                        null
+                    } else {
+                        val at = list.timelineOf(coverPath, coverMs)
+                        if (at != null) {
+                            decodeFrame(rendered.path, at, COVER_SIDE, exact = true)
+                        } else {
+                            decodeFrame(coverPath, coverMs, COVER_SIDE, exact = true)
+                        }
+                    }
+                    val part = File(folder, ".edit_${System.nanoTime()}.${output.extension}")
+                    val lost = coverPath.isNotEmpty() && cover == null
+                    var failed = false
+                    try {
+                        if (format == VIDEO_WEBM) {
+                            toWebm(rendered.path, part, cover, cancelled, progress)
+                        } else if (gif) {
+                            toGif(rendered.path, part, cover, cancelled, progress)
+                        } else if (cover != null) {
+                            val jpeg = ByteArrayOutputStream()
+                            cover.compress(Bitmap.CompressFormat.JPEG, 90, jpeg)
+                            failed = runCatching { addCover(rendered, jpeg.toByteArray()) }.isFailure
+                        }
+                        if (part.isFile && !part.renameTo(output)) part.copyTo(output, overwrite = true)
+                        if (output.isFile) rendered.delete()
+                    } finally {
+                        part.delete()
+                    }
+                    cover?.recycle()
+                    if (lost || failed) "without the cover" else null
+                }
             }
         }
     }
@@ -753,23 +841,27 @@ internal fun EditorPage(
      * Saves a sound-only timeline: a copy beside the source (or in Music/Edited when it mixes several files), or over the
      * source. A plain trim or cut of one file in a supported format keeps the original sound data.
      */
-    fun saveAudio(overwrite: Boolean, lossless: CutTarget?) {
+    fun saveAudio(overwrite: Boolean, lossless: CutTarget?, extension: String, typed: String) {
         val list = clips
         if (!list.isAudioOnly) return
         val source = File(list.first().path)
         val mixed = Lane.entries.any { layers.heard(it, list.totalMs()).isNotEmpty() }
         val single = !mixed && list.all { it.path == source.path }
         val cut = if (lossless != null && !mixed) list.simpleCut() else null
-        val extension = if (cut != null) lossless!!.extension else "m4a"
         val folder = if (single) {
             source.parentFile!!
         } else {
             File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Edited").apply { mkdirs() }
         }
-        val name = if (single) source else File(folder, source.name)
-        val target = if (overwrite) source else editedCopy(name, extension)
+        val named = cleanName(typed)
+        val target = when {
+            overwrite -> source
+            named.isNotEmpty() -> freeFile(folder, named, extension)
+            else -> editedCopy(if (single) source else File(folder, source.name), extension)
+        }
         // Always written to a temporary file first, so a failure never damages the original.
         val temp = File(folder, ".edit_${System.nanoTime()}.$extension")
+        val done = if (overwrite) "Saved over ${target.name}" else "Saved ${target.name}"
 
         fun finish() {
             saving = true
@@ -782,16 +874,14 @@ internal fun EditorPage(
                 }
                 saving = false
                 result.onSuccess {
-                    toast(if (overwrite) "Saved over ${target.name}" else "Saved ${target.name}")
+                    toast(done)
                     onExported(latestJson)
                 }
                     .onFailure { toast("Couldn't save: ${it.message ?: "unknown error"}") }
             }
         }
 
-        if (cut == null) {
-            render(list, null, temp) { finish() }
-        } else {
+        if (cut != null) {
             saving = true
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
@@ -802,6 +892,27 @@ internal fun EditorPage(
                     toast("Couldn't save: ${it.message ?: "unknown error"}")
                 }
             }
+        } else if (extension == "m4a") {
+            render(list, null, temp) { finish() }
+        } else {
+            // Transformer writes AAC; other formats are made from that in a second pass.
+            val rendered = File(context.cacheDir, ".render_${System.nanoTime()}.m4a")
+            render(list, null, rendered) {
+                finishExport(rendered, target, done) { cancelled, progress ->
+                    try {
+                        if (extension == "wav") {
+                            toWav(rendered.path, temp, cancelled, progress)
+                        } else {
+                            toOgg(rendered.path, temp, cancelled, progress)
+                        }
+                        if (overwrite || !temp.renameTo(target)) temp.copyTo(target, overwrite = overwrite)
+                    } finally {
+                        temp.delete()
+                    }
+                    rendered.delete()
+                    null
+                }
+            }
         }
     }
 
@@ -809,7 +920,7 @@ internal fun EditorPage(
     val density = LocalDensity.current
     val dpPerSecond = (if (audioOnly) AUDIO_DP_PER_SECOND else DP_PER_SECOND) * zoom
     val pxPerMs = with(density) { dpPerSecond.dp.toPx() } / 1000f
-    val canExport = clips.isNotEmpty() && transformer == null && !saving && !preparing && reversing == null
+    val canExport = clips.isNotEmpty() && transformer == null && !saving && !preparing && reversing == null && converting == null
     // The shape of the finished picture, for the preview.
     val visual = clips.firstOrNull { it.kind != ClipKind.Audio }?.path
     val shape by produceState<FrameSize?>(null, visual, project.ratio) {
@@ -882,6 +993,19 @@ internal fun EditorPage(
                             OverlayLayer(
                                 overlays = tops.filter { it.id == draftTop?.id || it.isShownAt(at) },
                                 selectedId = draftTop?.id ?: selectedOverlayId.takeUnless { fullscreen },
+                                pickId = draftTop?.id?.takeIf { pickingColor },
+                                onPick = { color ->
+                                    val open = editing
+                                    if (open != null) {
+                                        // Gray, white and black have no hue that could be taken out.
+                                        if (ChromaKey.of(color, open.keyStrength) == null) {
+                                            toast("That spot has too little color. Tap a greener or bluer part.")
+                                        } else {
+                                            editing = open.copy(keyColor = color or (0xFF shl 24))
+                                            pickingColor = false
+                                        }
+                                    }
+                                },
                                 timeMs = { timeMs },
                                 onSelect = { if (editing == null && panel == null) selectOverlay(it) },
                                 onChange = { changed ->
@@ -920,7 +1044,7 @@ internal fun EditorPage(
         val panelTarget = clips.firstOrNull { it.id == panelClip }
         val open = editing
         if (!fullscreen && open != null) {
-            OverlayPanel(open, { editing = it }, { editing = null }, { applyOverlay() })
+            OverlayPanel(open, { editing = it }, { editing = null }, { applyOverlay() }, pickingColor, { pickingColor = it })
         } else if (!fullscreen && panel != null && panelTarget != null) {
             if (panel == Panel.Filters) {
                 FilterPanel(panelTarget, draft, { draft = it }, { panel = null }, { applyLook(true) }, { applyLook(false) })
@@ -1083,7 +1207,7 @@ internal fun EditorPage(
     }
 
     // While saving or exporting, the screen must not be swapped for another one.
-    val busy = transformer != null || saving || preparing || reversing != null
+    val busy = transformer != null || saving || preparing || reversing != null || converting != null
     DisposableEffect(busy) {
         onBusy(busy)
         onDispose { onBusy(false) }
@@ -1360,11 +1484,20 @@ internal fun EditorPage(
     }
 
     if (askExport && !audioOnly) {
-        AlertDialog(
-            onDismissRequest = { askExport = false },
-            title = { Text("Export") },
-            text = { Text("${clips.size} clip(s)${if (layers.isEmpty()) "" else " and ${layers.size} added sound(s)"}, ${editorClock(clips.totalMs())}. Saved as an H.264 .mp4 in Movies/Edited; your original files are not changed.") },
-            confirmButton = { TextButton(onClick = { askExport = false; exportVideo() }) { Text("Export") } },
+        val tooLong = videoFormat == VIDEO_GIF && clips.totalMs() > GIF_MAX_MS
+        ExportDialog(
+            title = "Export",
+            info = "${editorClock(clips.totalMs())}, saved in ${if (videoFormat == VIDEO_GIF) "Pictures" else "Movies"}/Edited. " +
+                "Your original files are not changed." + if (tooLong) " Too long for a GIF: cut it to 60 seconds." else "",
+            name = exportName,
+            onName = { exportName = it },
+            formats = VIDEO_FORMATS,
+            selected = videoFormat,
+            onSelect = { videoFormat = it },
+            onDismiss = { askExport = false },
+            confirmButton = {
+                TextButton(onClick = { askExport = false; exportVideo(videoFormat, exportName) }, enabled = !tooLong) { Text("Export") }
+            },
             dismissButton = { TextButton(onClick = { askExport = false }) { Text("Cancel") } },
         )
     }
@@ -1378,38 +1511,55 @@ internal fun EditorPage(
         val format by produceState<Pair<Boolean, CutTarget?>>(false to null, source.path, simple) {
             value = true to withContext(Dispatchers.IO) { if (simple) AudioCutter.targetFor(source) else null }
         }
-        val lossless = format.second
-        val extension = lossless?.extension ?: "m4a"
+        val chosen = SOUND_FORMATS[soundFormat].extension
+        // Copying without re-encoding works when the chosen format holds the kind of sound the file already has.
+        val opus = format.second?.extension == "opus"
+        val lossless = format.second?.takeIf { chosen == if (opus) "ogg" else "m4a" }
+        // An .opus file stays one; it is the same thing as Opus in .ogg.
+        val extension = if (chosen == "ogg" && source.extension.equals("opus", ignoreCase = true)) "opus" else chosen
         // Overwriting is only offered when the result has the same file type as the original.
         val canOverwrite = single && extension.equals(source.extension, ignoreCase = true)
-        AlertDialog(
-            onDismissRequest = { askExport = false },
-            title = { Text("Save") },
-            text = {
-                Text(
-                    (if (lossless != null) "The sound is copied without re-encoding. " else "The sound is re-encoded as AAC. ") +
-                        when {
-                            !single -> "Saved in Music/Edited."
-                            canOverwrite -> "Make a copy next to the original, or replace the original file?"
-                            else -> "A .$extension copy is made next to the original."
-                        },
-                )
-            },
+        ExportDialog(
+            title = "Save",
+            info = (if (lossless != null) "The sound is copied without re-encoding. " else "") +
+                if (single) "Saved next to the original." else "Saved in Music/Edited.",
+            name = exportName,
+            onName = { exportName = it },
+            formats = SOUND_FORMATS,
+            selected = soundFormat,
+            onSelect = { soundFormat = it },
+            onDismiss = { askExport = false },
             confirmButton = {
-                TextButton(onClick = { askExport = false; saveAudio(overwrite = false, lossless) }, enabled = format.first) {
-                    Text("Save a copy")
-                }
+                TextButton(
+                    onClick = { askExport = false; saveAudio(overwrite = false, lossless, extension, exportName) },
+                    enabled = format.first,
+                ) { Text(if (canOverwrite) "Save a copy" else "Save") }
             },
             dismissButton = {
                 Row {
                     if (canOverwrite) {
-                        TextButton(onClick = { askExport = false; saveAudio(overwrite = true, lossless) }, enabled = format.first) {
-                            Text("Overwrite")
-                        }
+                        TextButton(
+                            onClick = { askExport = false; saveAudio(overwrite = true, lossless, extension, exportName) },
+                            enabled = format.first,
+                        ) { Text("Overwrite") }
                     }
                     TextButton(onClick = { askExport = false }) { Text("Cancel") }
                 }
             },
+        )
+    }
+
+    if (converting != null) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Converting") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LinearProgressIndicator(progress = { convertProgress }, modifier = Modifier.fillMaxWidth())
+                    Text("${(convertProgress * 100).roundToInt()}%")
+                }
+            },
+            confirmButton = { TextButton(onClick = { converting?.cancel() }) { Text("Cancel") } },
         )
     }
 

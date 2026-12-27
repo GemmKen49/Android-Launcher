@@ -478,13 +478,13 @@ private fun EditorBody(
         }
     }
 
-    fun save(overwrite: Boolean) {
+    fun save(overwrite: Boolean, name: String, extension: String) {
         askHowToSave = false
         saving = true
         val snapshot = latest
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                saveEdit(context, path, snapshot, preview.fullWidth, preview.fullHeight, overwrite, onLibraryChanged)
+                saveEdit(context, path, snapshot, preview.fullWidth, preview.fullHeight, overwrite, name, extension, onLibraryChanged)
             }
             saving = false
             result
@@ -791,28 +791,32 @@ private fun EditorBody(
         )
     }
     if (askHowToSave) {
-        val overwritable = canOverwrite(path)
-        AlertDialog(
-            onDismissRequest = { askHowToSave = false },
-            title = { Text("Save edit") },
-            text = {
-                Text(
-                    if (overwritable) {
-                        "Save as a new copy next to the original, or replace the original? Replacing can't be undone."
-                    } else {
-                        "This format can only be saved as a new JPEG copy. The original stays untouched."
-                    },
-                )
-            },
+        // Starts on the photo's own type where that is one of the choices.
+        var format by remember {
+            val own = File(path).extension.lowercase().let { if (it == "jpeg") "jpg" else it }
+            mutableIntStateOf(PHOTO_FORMATS.indexOfFirst { it.extension == own }.coerceAtLeast(0))
+        }
+        var name by remember { mutableStateOf("") }
+        val extension = PHOTO_FORMATS[format].extension
+        val overwritable = keepsType(path, extension)
+        ExportDialog(
+            title = "Save edit",
+            info = "Saved next to the original." + if (overwritable) " Overwriting can't be undone." else "",
+            name = name,
+            onName = { name = it },
+            formats = PHOTO_FORMATS,
+            selected = format,
+            onSelect = { format = it },
+            onDismiss = { askHowToSave = false },
             confirmButton = {
                 Row {
                     if (overwritable) {
                         TextButton(
-                            onClick = { save(overwrite = true) },
+                            onClick = { save(overwrite = true, name, extension) },
                             colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         ) { Text("Overwrite") }
                     }
-                    TextButton(onClick = { save(overwrite = false) }) { Text("Save copy") }
+                    TextButton(onClick = { save(overwrite = false, name, extension) }) { Text(if (overwritable) "Save copy" else "Save") }
                 }
             },
             dismissButton = { TextButton(onClick = { askHowToSave = false }) { Text("Cancel") } },

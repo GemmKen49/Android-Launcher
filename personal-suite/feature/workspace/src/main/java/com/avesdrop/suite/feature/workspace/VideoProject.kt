@@ -76,6 +76,15 @@ internal fun List<Clip>.totalMs(): Long = sumOf { it.timelineMs }
 
 internal fun List<Clip>.startOf(index: Int): Long = take(index).sumOf { it.timelineMs }
 
+/** Where the moment [sourceMs] of the file [path] now is on the timeline, or null when it was cut away. */
+internal fun List<Clip>.timelineOf(path: String, sourceMs: Long): Long? {
+    val index = indexOfFirst { it.path == path && (it.kind == ClipKind.Image || (sourceMs >= it.startMs && sourceMs < it.endMs)) }
+    if (index < 0) return null
+    val clip = this[index]
+    val into = if (clip.kind == ClipKind.Image) 0L else ((sourceMs - clip.startMs) / clip.speed).toLong()
+    return startOf(index) + into
+}
+
 internal fun List<Clip>.locate(timeMs: Long): Located? {
     if (isEmpty()) return null
     var start = 0L

@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -60,6 +61,8 @@ internal fun OverlayLayer(
     onSelect: (Long) -> Unit,
     onChange: (Overlay) -> Unit,
     modifier: Modifier = Modifier,
+    pickId: Long? = null, // the overlay whose backdrop color is being tapped on
+    onPick: (Int) -> Unit = {},
 ) {
     BoxWithConstraints(modifier.clipToBounds()) {
         val frameW = constraints.maxWidth.toFloat()
@@ -72,6 +75,9 @@ internal fun OverlayLayer(
         val selected by rememberUpdatedState(selectedId)
         val select by rememberUpdatedState(onSelect)
         val change by rememberUpdatedState(onChange)
+        val picking by rememberUpdatedState(pickId)
+        val picked by rememberUpdatedState(onPick)
+        val pictures = remember { mutableMapOf<Long, Bitmap>() }
         val density = LocalDensity.current
         val knob = with(density) { 14.dp.toPx() }
 
@@ -96,6 +102,25 @@ internal fun OverlayLayer(
             Modifier.matchParentSize().pointerInput(frameW, frameH) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    val dropper = all.firstOrNull { it.id == picking }
+                    if (dropper != null) {
+                        down.consume()
+                        // The tapped point in the picture's own directions, then as a place in its pixels.
+                        val (x, y) = turned(
+                            down.position.x - dropper.x * frameW, down.position.y - dropper.y * frameH, -dropper.rotation,
+                        )
+                        val (halfW, halfH) = halfSize(dropper)
+                        val picture = pictures[dropper.id]
+                        if (picture != null && halfW > 0f && halfH > 0f && abs(x) <= halfW && abs(y) <= halfH) {
+                            picked(
+                                picture.getPixel(
+                                    ((x + halfW) / (2 * halfW) * (picture.width - 1)).roundToInt(),
+                                    ((y + halfH) / (2 * halfH) * (picture.height - 1)).roundToInt(),
+                                ),
+                            )
+                        }
+                        return@awaitEachGesture
+                    }
                     val reach = 24.dp.toPx()
                     val chosen = all.firstOrNull { it.id == selected }
                     var grab = Grab.Move
@@ -181,7 +206,12 @@ internal fun OverlayLayer(
         overlays.forEach { overlay ->
             key(overlay.id) {
                 val shown = live?.takeIf { it.id == overlay.id } ?: overlay
-                OverlayItem(overlay, shown, frameW, frameH, overlay.id == selectedId, timeMs) { sizes[overlay.id] = it }
+                // While its color is being picked, it is shown with nothing removed.
+                val drawn = if (overlay.id == pickId) overlay.copy(keyColor = KEY_OFF) else overlay
+                OverlayItem(drawn, shown, frameW, frameH, overlay.id == selectedId, timeMs) { size, picture ->
+                    sizes[overlay.id] = size
+                    pictures[overlay.id] = picture
+                }
             }
         }
 
@@ -217,12 +247,12 @@ private fun OverlayItem(
     frameH: Float,
     selected: Boolean,
     timeMs: () -> Long,
-    onSize: (Pair<Float, Float>) -> Unit,
+    onDrawn: (Pair<Float, Float>, Bitmap) -> Unit,
 ) {
     val drawing = drawingOf(overlay, timeMs) ?: return
     val picture = drawing.picture
     val base = frameW / drawing.frameWidth * (overlay.size / drawing.size.coerceAtLeast(0.001f))
-    SideEffect { onSize(picture.width * base to picture.height * base) }
+    SideEffect { onDrawn(picture.width * base to picture.height * base, picture) }
     val scale = frameW / drawing.frameWidth * (shown.size / drawing.size.coerceAtLeast(0.001f))
     val width = picture.width * scale
     val height = picture.height * scale
@@ -282,7 +312,14 @@ private fun videoDrawing(overlay: Overlay, timeMs: () -> Long): Drawing? {
 
 /** The settings of one overlay, under the preview, which shows the changes as they are made. */
 @Composable
-internal fun OverlayPanel(overlay: Overlay, onChange: (Overlay) -> Unit, onCancel: () -> Unit, onApply: () -> Unit) {
+internal fun OverlayPanel(
+    overlay: Overlay,
+    onChange: (Overlay) -> Unit,
+    onCancel: () -> Unit,
+    onApply: () -> Unit,
+    picking: Boolean,
+    onPicking: (Boolean) -> Unit,
+) {
     val isText = overlay.kind == OverlayKind.Text
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -355,14 +392,25 @@ internal fun OverlayPanel(overlay: Overlay, onChange: (Overlay) -> Unit, onCance
             if (!isText) {
                 Text("Green screen", style = MaterialTheme.typography.labelMedium)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Off" to KEY_OFF, "Green" to KEY_GREEN, "Blue" to KEY_BLUE, "Corner color" to KEY_AUTO)
-                        .forEach { (label, color) ->
-                            FilterChip(
-                                selected = overlay.keyColor == color,
-                                onClick = { onChange(overlay.copy(keyColor = color)) },
-                                label = { Text(label) },
-                            )
-                        }
+                    val fixed = listOf("Off" to KEY_OFF, "Green" to KEY_GREEN, "Blue" to KEY_BLUE, "Corner color" to KEY_AUTO)
+                    FilterChip(
+                        selected = picking || fixed.none { it.second == overlay.keyColor },
+                        onClick = { onPicking(!picking) },
+                        label = { Text("Pick from picture") },
+                    )
+                    fixed.forEach { (label, color) ->
+                        FilterChip(
+                            selected = !picking && overlay.keyColor == color,
+                            onClick = {
+                                onPicking(false)
+                                onChange(overlay.copy(keyColor = color))
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (picking) {
+                    Text("Tap the backdrop color on the picture.", style = MaterialTheme.typography.bodySmall)
                 }
                 if (overlay.keyColor != KEY_OFF) {
                     NumberField(

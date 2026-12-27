@@ -3,9 +3,11 @@ package com.avesdrop.suite.feature.workspace
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.PointF
+import android.graphics.pdf.PdfDocument
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
@@ -14,6 +16,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import java.io.File
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlin.math.min
@@ -52,10 +55,11 @@ private fun toSourceSpace(c: CropFractions, quarterTurns: Int, flipH: Boolean): 
     }
 }
 
+/** The longer side of a PDF page, in points. */
+private const val PDF_SIDE = 2000f
+
 /** Formats that can be re-encoded in place. Anything else (HEIC, GIF, ...) is only ever saved as a new JPEG copy. */
 private val OVERWRITABLE = setOf("jpg", "jpeg", "png", "webp")
-
-internal fun canOverwrite(path: String): Boolean = File(path).extension.lowercase() in OVERWRITABLE
 
 /** Tags carried over to a cropped JPEG so the date, place and camera info survive (the timeline sorts by date taken). */
 private val EXIF_TAGS = listOf(
@@ -69,9 +73,16 @@ private val EXIF_TAGS = listOf(
     "GPSAltitude", "GPSAltitudeRef", "GPSTimeStamp", "GPSDateStamp",
 )
 
+/** Whether saving as [extension] leaves [path] the same kind of file, so that it can replace it. */
+internal fun keepsType(path: String, extension: String): Boolean {
+    val source = File(path).extension.lowercase()
+    return source in OVERWRITABLE && (if (source == "jpeg") "jpg" else source) == extension
+}
+
 /**
  * Applies [recipe] (crop, rotate/flip, colors, drawing and text) to [item] and writes the result: as
- * "<name>_crop.<ext>" next to the original, or over the original when [overwrite]. [fullWidth] x [fullHeight] is the
+ * a file of type [extension] next to the original, called [name] or "<original>_crop" when that is blank, or over the
+ * original when [overwrite]. [fullWidth] x [fullHeight] is the
  * size of the upright photo. The file is written to a temporary name first, so a failure never damages the original.
  * [onScanned] runs on the main thread once MediaStore knows about the new file. Blocking: call off the main thread.
  */
@@ -82,6 +93,8 @@ internal fun saveEdit(
     fullWidth: Int,
     fullHeight: Int,
     overwrite: Boolean,
+    name: String,
+    extension: String,
     onScanned: () -> Unit,
 ): Result<CropOutput> = runCatching {
     val crop = recipe.crop
@@ -89,20 +102,21 @@ internal fun saveEdit(
     val flipH = recipe.flip
     val source = File(path)
     val folder = requireNotNull(source.parentFile) { "The image has no folder" }
-    val ext = source.extension.lowercase()
-    require(!overwrite || ext in OVERWRITABLE) { "This format can only be saved as a copy" }
+    require(!overwrite || keepsType(path, extension)) { "Only a file of the same type can replace the original" }
 
-    val format = when (ext) {
+    val pdf = extension == "pdf"
+    val format = when (extension) {
         "png" -> Bitmap.CompressFormat.PNG
         "webp" -> webpFormat()
         else -> Bitmap.CompressFormat.JPEG
     }
-    val mime = when (format) {
-        Bitmap.CompressFormat.PNG -> "image/png"
-        Bitmap.CompressFormat.JPEG -> "image/jpeg"
+    val mime = when {
+        pdf -> "application/pdf"
+        format == Bitmap.CompressFormat.PNG -> "image/png"
+        format == Bitmap.CompressFormat.JPEG -> "image/jpeg"
         else -> "image/webp"
     }
-    val isJpeg = format == Bitmap.CompressFormat.JPEG
+    val isJpeg = !pdf && format == Bitmap.CompressFormat.JPEG
     val exif = if (isJpeg) readExif(source) else emptyMap()
 
     // Cut the region out of the source first (small), then work on only that piece: colors, rotate/flip, ink and text.
@@ -114,11 +128,23 @@ internal fun saveEdit(
     val cropped = annotate(rotated, recipe, fullWidth, fullHeight)
     if (cropped !== rotated) rotated.recycle()
     try {
-        val target = if (overwrite) source else uniqueCopy(source, if (ext in OVERWRITABLE) ext else "jpg")
+        val named = cleanName(name)
+        val target = when {
+            overwrite -> source
+            named.isNotEmpty() -> freeFile(folder, named, extension)
+            else -> uniqueCopy(source, extension)
+        }
         val temp = File(folder, ".${target.name}.crop.tmp")
         try {
             temp.outputStream().use { out ->
-                check(cropped.compress(format, 95, out)) { "The image could not be encoded" }
+                if (pdf) {
+                    writePdf(cropped, out)
+                } else {
+                    // JPEG has no see-through: without a white sheet underneath, those areas would turn black.
+                    val flat = if (isJpeg && cropped.hasAlpha()) onWhite(cropped) else cropped
+                    check(flat.compress(format, 95, out)) { "The image could not be encoded" }
+                    if (flat !== cropped) flat.recycle()
+                }
             }
             if (isJpeg) writeExif(temp, exif, cropped.width, cropped.height)
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
@@ -133,6 +159,35 @@ internal fun saveEdit(
         CropOutput(target, overwrite)
     } finally {
         cropped.recycle()
+    }
+}
+
+private fun onWhite(picture: Bitmap): Bitmap {
+    val out = Bitmap.createBitmap(picture.width, picture.height, Bitmap.Config.ARGB_8888)
+    Canvas(out).apply {
+        drawColor(Color.WHITE)
+        drawBitmap(picture, 0f, 0f, null)
+    }
+    return out
+}
+
+/** A document of one page the shape of the picture, which keeps all its pixels. */
+private fun writePdf(picture: Bitmap, out: OutputStream) {
+    val scale = min(1f, PDF_SIDE / maxOf(picture.width, picture.height).toFloat())
+    val document = PdfDocument()
+    try {
+        val info = PdfDocument.PageInfo.Builder(
+            (picture.width * scale).roundToInt().coerceAtLeast(1),
+            (picture.height * scale).roundToInt().coerceAtLeast(1),
+            1,
+        ).create()
+        val page = document.startPage(info)
+        page.canvas.scale(scale, scale)
+        page.canvas.drawBitmap(picture, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+        document.finishPage(page)
+        document.writeTo(out)
+    } finally {
+        document.close()
     }
 }
 

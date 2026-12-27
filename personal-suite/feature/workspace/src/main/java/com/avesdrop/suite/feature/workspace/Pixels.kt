@@ -23,11 +23,12 @@ internal class ChromaKey private constructor(
         val u = -0.169f * r - 0.331f * g + 0.5f * b
         val v = 0.5f * r - 0.419f * g - 0.081f * b
         val strength = sqrt(u * u + v * v)
-        if (strength < 12f) return 255 // grays have no hue to go by
+        if (strength < 8f) return 255 // grays have no hue to go by
         val cosine = (u * keyU + v * keyV) / strength
         if (cosine <= cosNone) return 255
         val hue = ((cosine - cosNone) / (cosFull - cosNone)).coerceIn(0f, 1f)
-        val colorful = ((strength - 12f) / 18f).coerceIn(0f, 1f)
+        // Full from a fairly dull color on: backdrops are often dim or unevenly lit.
+        val colorful = ((strength - 8f) / 10f).coerceIn(0f, 1f)
         return (255f * (1f - hue * colorful)).roundToInt()
     }
 
