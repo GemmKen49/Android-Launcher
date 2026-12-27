@@ -86,6 +86,7 @@ internal data class Project(
     val resolution: Int = 1080,
     val coverPath: String = "", // the picture chosen for the project list; "" uses the first clip
     val coverMs: Long = 0L,
+    val overlays: List<Overlay> = emptyList(), // text and pictures on top, the last one uppermost
 ) {
     /** Muting is for the sound of videos; a sound-only project has nothing else to hear. */
     val silenced: Boolean get() = muted && !clips.isAudioOnly
@@ -109,7 +110,7 @@ internal fun Project.adding(picked: List<Clip>, playheadMs: Long): Pair<Project,
     var result = this
     if (visuals.isNotEmpty()) {
         result = if (result.clips.isAudioOnly) {
-            result.copy(clips = visuals, layers = emptyList())
+            result.copy(clips = visuals, layers = emptyList(), overlays = emptyList())
         } else {
             result.copy(clips = result.clips + visuals)
         }
@@ -149,8 +150,18 @@ internal fun Project.encode(): String {
                 .put("fadeIn", l.fadeInMs).put("fadeOut", l.fadeOutMs),
         )
     }
+    val tops = JSONArray()
+    overlays.forEach { o ->
+        tops.put(
+            JSONObject()
+                .put("id", o.id).put("kind", o.kind.name).put("at", o.atMs).put("length", o.durationMs)
+                .put("size", o.size.toDouble()).put("text", o.text).put("path", o.path)
+                .put("x", o.x.toDouble()).put("y", o.y.toDouble()).put("rotation", o.rotation.toDouble())
+                .put("color", o.color).put("look", o.look.name),
+        )
+    }
     return JSONObject()
-        .put("clips", clips.encode()).put("layers", array)
+        .put("clips", clips.encode()).put("layers", array).put("overlays", tops)
         .put("muted", muted).put("ratio", ratio).put("resolution", resolution)
         .put("cover", coverPath).put("coverMs", coverMs)
         .toString()
@@ -170,7 +181,21 @@ internal fun decodeProject(json: String): Project = try {
             fadeInMs = o.optLong("fadeIn"), fadeOutMs = o.optLong("fadeOut"),
         )
     }
+    val tops = root.optJSONArray("overlays") ?: JSONArray() // drafts from before there were overlays
+    val overlays = (0 until tops.length()).map { i ->
+        val o = tops.getJSONObject(i)
+        Overlay(
+            id = o.getLong("id"),
+            kind = OverlayKind.entries.firstOrNull { it.name == o.optString("kind") } ?: OverlayKind.Text,
+            atMs = o.getLong("at"), durationMs = o.getLong("length"), size = o.getDouble("size").toFloat(),
+            text = o.optString("text"), path = o.optString("path"),
+            x = o.optDouble("x", 0.5).toFloat(), y = o.optDouble("y", 0.5).toFloat(),
+            rotation = o.optDouble("rotation", 0.0).toFloat(), color = o.optInt("color", -1),
+            look = TextLook.entries.firstOrNull { it.name == o.optString("look") } ?: TextLook.Outline,
+        )
+    }
     Project(
+        overlays = overlays,
         clips = decodeClips(root.getString("clips")),
         layers = layers,
         muted = root.optBoolean("muted"),

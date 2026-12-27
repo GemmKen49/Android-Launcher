@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.workspace
 
+import java.io.File
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,6 +46,8 @@ private val TILE = 56.dp
 private val SOUND_TOP = 94.dp
 private val SOUND_HEIGHT = 34.dp
 private val SOUND_STEP = 38.dp
+private val OVERLAY_HEIGHT = 26.dp
+private val OVERLAY_STEP = 30.dp
 
 /** Seconds between the labels of the time ruler; the first that leaves them far enough apart is used. */
 private val TICKS_MS = longArrayOf(1_000, 2_000, 5_000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000)
@@ -56,6 +59,7 @@ internal data class TimelineState(
     val pxPerMs: Float,
     val selectedClip: Int?,
     val selectedLayer: Long?,
+    val selectedOverlay: Long?,
 )
 
 internal class TimelineActions(
@@ -65,6 +69,7 @@ internal class TimelineActions(
     val zoom: (Float) -> Unit,
     val clip: (Int) -> Unit,
     val layer: (Long) -> Unit,
+    val overlay: (Long) -> Unit,
     val addClip: () -> Unit,
     val addSound: () -> Unit,
     val mute: () -> Unit,
@@ -89,10 +94,13 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
     val pxPerMs = state.pxPerMs
     // The gesture handler lives across recompositions, so it must call the newest functions.
     val latest by rememberUpdatedState(actions)
+    // Text and pictures have rows of their own under the sounds.
+    val rows = if (clips.isAudioOnly) emptyMap() else overlayRows(project.overlays)
+    val soundsHeight = if (project.layers.isEmpty()) 138.dp else 172.dp
 
     BoxWithConstraints(
         modifier
-            .height(if (project.layers.isEmpty()) 138.dp else 172.dp)
+            .height(soundsHeight + OVERLAY_STEP * (rows.values.maxOfOrNull { it + 1 } ?: 0))
             .clipToBounds()
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -264,6 +272,38 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                                     Box(Modifier.matchParentSize().border(2.dp, Color.White, RoundedCornerShape(4.dp)))
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        project.overlays.forEach { overlay ->
+            val row = rows[overlay.id] ?: return@forEach
+            val left = xOf(overlay.atMs)
+            val from = maxOf(left, -tile)
+            val until = minOf(xOf(overlay.endAtMs), width + tile)
+            if (until > from) {
+                key(overlay.id) {
+                    Box(
+                        Modifier
+                            .at(from, soundsHeight + OVERLAY_STEP * row)
+                            .width(with(density) { (until - from).toDp() })
+                            .height(OVERLAY_HEIGHT)
+                            .alpha(if (overlay.atMs < total) 1f else 0.4f)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .clickable { latest.overlay(overlay.id) },
+                    ) {
+                        Text(
+                            if (overlay.kind == OverlayKind.Text) overlay.text.replace('\n', ' ') else File(overlay.path).name,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Clip,
+                            modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 6.dp),
+                        )
+                        if (overlay.id == state.selectedOverlay) {
+                            Box(Modifier.matchParentSize().border(2.dp, Color.White, RoundedCornerShape(4.dp)))
                         }
                     }
                 }

@@ -2,6 +2,7 @@
 
 package com.avesdrop.suite.feature.workspace
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
@@ -9,6 +10,10 @@ import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.OverlaySettings
+import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
@@ -131,8 +136,14 @@ private fun layerSequence(heard: List<Heard>): EditedMediaItemSequence {
  * The timeline as a Media3 Composition: every clip trimmed, with its speed and volume, one after the other, and the
  * Music and Voice tracks mixed underneath.
  * [size] is the picture size every clip is fitted into (letterboxed when its shape differs); null for audio.
+ * [overlays] are drawn over the finished picture, each with its drawing made for that size.
  */
-internal fun buildComposition(clips: List<Clip>, layers: List<AudioLayer>, size: FrameSize?): Composition {
+internal fun buildComposition(
+    clips: List<Clip>,
+    layers: List<AudioLayer>,
+    size: FrameSize?,
+    overlays: List<Pair<Overlay, Bitmap>> = emptyList(),
+): Composition {
     val audioOnly = clips.isAudioOnly
     val items = clips.map { clip ->
         val audio = mutableListOf<AudioProcessor>()
@@ -176,5 +187,33 @@ internal fun buildComposition(clips: List<Clip>, layers: List<AudioLayer>, size:
         val heard = layers.heard(lane, total)
         if (heard.isNotEmpty()) sequences += layerSequence(heard)
     }
-    return Composition.Builder(sequences).build()
+    val composition = Composition.Builder(sequences)
+    if (size != null && overlays.isNotEmpty()) {
+        // These come after each clip's own effects, so they see the whole picture and the time on the timeline.
+        // One effect takes only so many, hence the groups.
+        val effects: List<Effect> = overlays.map { (overlay, picture) -> TimedOverlay(overlay, picture) }
+            .chunked(8)
+            .map { OverlayEffect(it) }
+        composition.setEffects(Effects(emptyList(), effects))
+    }
+    return composition.build()
+}
+
+/** An overlay's drawing, visible only during its time. */
+private class TimedOverlay(private val overlay: Overlay, private val picture: Bitmap) : BitmapOverlay() {
+    private val shown = settings(1f)
+    private val hidden = settings(0f)
+
+    // Places are fractions from the top left here, but run from -1 to 1 and upwards there; turning is the other way too.
+    private fun settings(alpha: Float): OverlaySettings = StaticOverlaySettings.Builder()
+        .setAlphaScale(alpha)
+        .setBackgroundFrameAnchor(overlay.x * 2 - 1, 1 - overlay.y * 2)
+        .setOverlayFrameAnchor(0f, 0f)
+        .setRotationDegrees(-overlay.rotation)
+        .build()
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap = picture
+
+    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
+        if (overlay.isShownAt(presentationTimeUs / 1000)) shown else hidden
 }

@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.avesdrop.suite.core.design.FullScreenDialog
 import com.avesdrop.suite.core.design.rememberKeptGridState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -24,32 +25,26 @@ import java.io.File
 internal fun PhotoPickerDialog(onPick: (String) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val images by produceState<List<ImageItem>?>(null) { value = withContext(Dispatchers.IO) { loadImages(context) } }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Pick a photo") },
-        text = {
-            Box(Modifier.fillMaxWidth().height(420.dp), contentAlignment = Alignment.Center) {
-                val list = images
-                when {
-                    list == null -> CircularProgressIndicator()
-                    list.isEmpty() -> Text("No images found")
-                    else -> LazyVerticalGrid(
-                        columns = GridCells.Adaptive(80.dp),
-                        modifier = Modifier.fillMaxSize(),
-                        state = rememberKeptGridState("workspace:photos"),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        items(list, key = { it.path }) { image ->
-                            ImageThumb(image, Modifier.aspectRatio(1f).clickable { onPick(image.path) })
-                        }
+    FullScreenDialog(title = "Pick a photo", onDismiss = onDismiss) {
+        Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+            val list = images
+            when {
+                list == null -> CircularProgressIndicator()
+                list.isEmpty() -> Text("No images found")
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Adaptive(100.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    state = rememberKeptGridState("workspace:photos"),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(list, key = { it.path }) { image ->
+                        ImageThumb(image, Modifier.aspectRatio(1f).clickable { onPick(image.path) })
                     }
                 }
             }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+    }
 }
 
 /** A photo project: the photo editor, keeping its edit in the project as you work. */

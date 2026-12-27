@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.workspace
 
+import com.avesdrop.suite.core.design.FullScreenDialog
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
@@ -109,54 +110,55 @@ internal fun CropDialog(clip: Clip, timeMs: Long, onDismiss: () -> Unit, onApply
     val picture = rememberPicture(clip.path, timeMs, 1080)
     var crop by remember(clip.id) { mutableStateOf(clip.shownCrop()) }
     var ratio by remember(clip.id) { mutableStateOf<Float?>(null) } // the locked shape, width / height
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Crop") },
-        text = {
-            Column {
-                Box(Modifier.fillMaxWidth().height(360.dp), contentAlignment = Alignment.Center) {
-                    if (picture == null) {
-                        CircularProgressIndicator()
-                    } else {
-                        val whole = clip.copy(crop = FULL_CROP)
-                        val (w, h) = shownSize(picture.width.toFloat(), picture.height.toFloat(), whole)
-                        Box(Modifier.aspectRatio(w / h)) {
-                            Shaped(picture.width.toFloat(), picture.height.toFloat(), whole, Modifier.fillMaxSize()) {
-                                Image(picture, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
-                            }
-                            CropFrame(crop, ratio?.let { it / (w / h) }, { crop = it }, Modifier.matchParentSize())
-                        }
+    FullScreenDialog(
+        title = "Crop",
+        onDismiss = onDismiss,
+        actions = { TextButton(onClick = { onApply(clip.withShownCrop(crop)) }) { Text("Apply") } },
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(24.dp), contentAlignment = Alignment.Center) {
+            if (picture == null) {
+                CircularProgressIndicator()
+            } else {
+                val whole = clip.copy(crop = FULL_CROP)
+                val (w, h) = shownSize(picture.width.toFloat(), picture.height.toFloat(), whole)
+                // As large as fits, whichever side of the space runs out first.
+                val tall = w / h < constraints.maxWidth.toFloat() / constraints.maxHeight
+                Box(Modifier.aspectRatio(w / h, matchHeightConstraintsFirst = tall)) {
+                    Shaped(picture.width.toFloat(), picture.height.toFloat(), whole, Modifier.fillMaxSize()) {
+                        Image(picture, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
                     }
-                }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = ratio == null,
-                        onClick = {
-                            ratio = null
-                            crop = FULL_CROP
-                        },
-                        label = { Text("Free") },
-                    )
-                    CROP_SHAPES.forEach { (label, value) ->
-                        FilterChip(
-                            selected = ratio == value,
-                            enabled = picture != null,
-                            onClick = {
-                                if (picture != null) {
-                                    val (w, h) = shownSize(picture.width.toFloat(), picture.height.toFloat(), clip.copy(crop = FULL_CROP))
-                                    ratio = value
-                                    crop = centeredCrop(value, w / h)
-                                }
-                            },
-                            label = { Text(label) },
-                        )
-                    }
+                    CropFrame(crop, ratio?.let { it / (w / h) }, { crop = it }, Modifier.matchParentSize())
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = { onApply(clip.withShownCrop(crop)) }) { Text("Apply") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = ratio == null,
+                onClick = {
+                    ratio = null
+                    crop = FULL_CROP
+                },
+                label = { Text("Free") },
+            )
+            CROP_SHAPES.forEach { (label, value) ->
+                FilterChip(
+                    selected = ratio == value,
+                    enabled = picture != null,
+                    onClick = {
+                        if (picture != null) {
+                            val (w, h) = shownSize(picture.width.toFloat(), picture.height.toFloat(), clip.copy(crop = FULL_CROP))
+                            ratio = value
+                            crop = centeredCrop(value, w / h)
+                        }
+                    },
+                    label = { Text(label) },
+                )
+            }
+        }
+    }
 }
 
 /** The frame over the picture. [shape] is its locked width / height in fractions of the picture, or null. */

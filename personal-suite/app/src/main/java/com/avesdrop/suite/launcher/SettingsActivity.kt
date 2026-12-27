@@ -49,6 +49,7 @@ import com.avesdrop.suite.core.prefs.SortBy
 import kotlinx.coroutines.flow.map
 import com.avesdrop.suite.core.registry.AppRegistry
 import com.avesdrop.suite.core.prefs.SuitePrefs
+import com.avesdrop.suite.core.prefs.WorkspacePrefs
 import com.avesdrop.suite.core.prefs.ThemeMode
 import com.avesdrop.suite.core.prefs.WidgetPlacement
 import kotlinx.coroutines.MainScope
@@ -988,6 +989,15 @@ private fun GalleryPage(editor: Editor) {
 @Composable
 private fun MediaPage(editor: Editor) {
     val a = editor.draft
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { SuitePrefs.get(context) }
+    val wp by prefs.workspacePrefs.collectAsState(initial = WorkspacePrefs())
+
+    fun update(change: WorkspacePrefs.() -> WorkspacePrefs) {
+        scope.launch { prefs.setWorkspacePrefs(wp.change()) }
+    }
+
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1020,6 +1030,31 @@ private fun MediaPage(editor: Editor) {
                 "Lyrics size", a.lyricsScale.toFloat(), 70f..200f, { "${it.roundToInt()}%" },
                 { v -> editor.edit { copy(lyricsScale = (v / 10f).roundToInt() * 10) } }, editor::commit, steps = 12,
             )
+        }
+        item { SectionTitle("Workspace video picker") }
+        item { Text("Cards across", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (1..4).forEach { n ->
+                    FilterChip(selected = wp.videoColumns == n, onClick = { update { copy(videoColumns = n) } }, label = { Text("$n") })
+                }
+            }
+        }
+        item { Text("Lines a title may use", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (1..4).forEach { n ->
+                    FilterChip(selected = wp.titleLines == n, onClick = { update { copy(titleLines = n) } }, label = { Text("$n") })
+                }
+            }
+        }
+        item { Text("Which part of a long title is cut off", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(NameTruncation.Start to "Front", NameTruncation.Middle to "Middle", NameTruncation.End to "End").forEach { (mode, label) ->
+                    FilterChip(selected = wp.truncation == mode, onClick = { update { copy(truncation = mode) } }, label = { Text(label) })
+                }
+            }
         }
     }
 }

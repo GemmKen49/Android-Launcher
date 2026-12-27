@@ -37,6 +37,13 @@ data class FilesPrefs(
     val nameLines: Int = 1, // how many lines a file name may use (1 to 4)
 )
 
+/** How the videos to pick from are shown in Workspace; separate from the File manager's settings. */
+data class WorkspacePrefs(
+    val videoColumns: Int = 2, // cards across (1 to 4)
+    val titleLines: Int = 2, // how many lines a video's name may use (1 to 4)
+    val truncation: NameTruncation = NameTruncation.End,
+)
+
 /** Where a name that is too long for its lines loses text: "…ame.mp4", "long…me.mp4" or "long na…". */
 enum class NameTruncation { Start, Middle, End }
 
@@ -107,6 +114,22 @@ class SuitePrefs private constructor(private val store: DataStore<Preferences>) 
             nameTruncation = NameTruncation.entries.firstOrNull { it.name == p[F_NAME_TRUNC] } ?: NameTruncation.End,
             nameLines = (p[F_NAME_LINES] ?: 1).coerceIn(1, 4),
         )
+    }
+
+    val workspacePrefs: Flow<WorkspacePrefs> = store.data.map { p ->
+        WorkspacePrefs(
+            videoColumns = (p[W_COLUMNS] ?: 2).coerceIn(1, 4),
+            titleLines = (p[W_TITLE_LINES] ?: 2).coerceIn(1, 4),
+            truncation = NameTruncation.entries.firstOrNull { it.name == p[W_TRUNC] } ?: NameTruncation.End,
+        )
+    }
+
+    suspend fun setWorkspacePrefs(w: WorkspacePrefs) {
+        store.edit { p ->
+            p[W_COLUMNS] = w.videoColumns
+            p[W_TITLE_LINES] = w.titleLines
+            p[W_TRUNC] = w.truncation.name
+        }
     }
 
     /** Saved tab session of one app (JSON), see core.tabs. */
@@ -245,6 +268,10 @@ class SuitePrefs private constructor(private val store: DataStore<Preferences>) 
         private val A_SNAP_SECONDS = booleanPreferencesKey("a_snap_seconds")
         private val A_SNAP_DATE = booleanPreferencesKey("a_snap_date")
         private val A_SNAP_BAR_HEIGHT = floatPreferencesKey("a_snap_bar_height")
+
+        private val W_COLUMNS = intPreferencesKey("w_video_columns")
+        private val W_TITLE_LINES = intPreferencesKey("w_title_lines")
+        private val W_TRUNC = stringPreferencesKey("w_name_trunc")
 
         private val F_HIDDEN = booleanPreferencesKey("show_hidden_files")
         private val F_SORT = stringPreferencesKey("files_sort")

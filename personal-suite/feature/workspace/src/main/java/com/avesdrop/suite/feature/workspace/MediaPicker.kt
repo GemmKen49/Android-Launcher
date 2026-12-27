@@ -8,6 +8,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.ui.graphics.Color
+import com.avesdrop.suite.core.design.FullScreenDialog
+import com.avesdrop.suite.core.design.TruncatedText
+import com.avesdrop.suite.core.design.rememberKeptGridState
+import com.avesdrop.suite.core.prefs.SuitePrefs
+import com.avesdrop.suite.core.prefs.WorkspacePrefs
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
@@ -39,48 +45,46 @@ internal fun MediaPickerDialog(
     onPick: (List<Clip>) -> Unit,
     onDismiss: () -> Unit,
     replacing: Boolean = false, // one file in another's place: [kind] stays of the same sort and a tap picks at once
+    single: String? = null, // only one file of [kind] is wanted, and this is the title
 ) {
     var picked by remember { mutableStateOf(emptyList<Clip>()) }
     /** A second tap on the same file takes it out again. */
     fun toggle(clip: Clip) {
-        if (replacing) {
+        if (replacing || single != null) {
             onPick(listOf(clip))
             return
         }
         picked = if (picked.any { it.path == clip.path }) picked.filterNot { it.path == clip.path } else picked + clip
     }
     fun number(path: String): Int = picked.indexOfFirst { it.path == path } + 1
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(if (replacing) "Replace with" else if (lane == null) "Add to timeline" else "Add ${lane.name.lowercase()}")
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (lane == null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val options = if (replacing) listOf(ClipKind.Video, ClipKind.Image) else ClipKind.entries.toList()
-                        options.filter { !replacing || kind != ClipKind.Audio }.forEach { option ->
-                            FilterChip(selected = kind == option, onClick = { onKind(option) }, label = { Text(option.name) })
-                        }
-                    }
-                }
-                Box(Modifier.fillMaxWidth().height(380.dp)) {
-                    when (kind) {
-                        ClipKind.Video -> VideoList(::number, ::toggle)
-                        ClipKind.Image -> ImageGrid(::number, ::toggle)
-                        ClipKind.Audio -> AudioList(::number, ::toggle)
-                    }
+    val title = single ?: if (replacing) "Replace with" else if (lane == null) "Add to timeline" else "Add ${lane.name.lowercase()}"
+    FullScreenDialog(
+        title = title,
+        onDismiss = onDismiss,
+        actions = {
+            if (!replacing && single == null) {
+                TextButton(onClick = { onPick(picked) }, enabled = picked.isNotEmpty()) {
+                    Text(if (picked.isEmpty()) "Add" else "Add (${picked.size})")
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = { onPick(picked) }, enabled = picked.isNotEmpty()) {
-                Text(if (picked.isEmpty()) "Add" else "Add (${picked.size})")
+    ) {
+        if (lane == null && single == null) {
+            Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val options = if (replacing) listOf(ClipKind.Video, ClipKind.Image) else ClipKind.entries.toList()
+                options.filter { !replacing || kind != ClipKind.Audio }.forEach { option ->
+                    FilterChip(selected = kind == option, onClick = { onKind(option) }, label = { Text(option.name) })
+                }
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+        Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)) {
+            when (kind) {
+                ClipKind.Video -> VideoGrid(::number, ::toggle)
+                ClipKind.Image -> ImageGrid(::number, ::toggle)
+                ClipKind.Audio -> AudioList(::number, ::toggle)
+            }
+        }
+    }
 }
 
 /** "Loading…", "Nothing found", or [content]. */
@@ -93,27 +97,45 @@ private fun <T> Loaded(list: List<T>?, content: @Composable (List<T>) -> Unit) {
     }
 }
 
+/** Videos as cards; how many across and how long names are shown come from the settings. */
 @Composable
-private fun VideoList(number: (String) -> Int, onPick: (Clip) -> Unit) {
+private fun VideoGrid(number: (String) -> Int, onPick: (Clip) -> Unit) {
     val context = LocalContext.current
+    val prefs = remember { SuitePrefs.get(context) }
+    val look by prefs.workspacePrefs.collectAsState(initial = WorkspacePrefs())
     val videos by produceState<List<VideoItem>?>(null) { value = withContext(Dispatchers.IO) { loadVideos(context) } }
     Loaded(videos) { list ->
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(look.videoColumns),
+            modifier = Modifier.fillMaxSize(),
+            state = rememberKeptGridState("workspace:videos"),
+            contentPadding = PaddingValues(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             items(list, key = { it.path }) { video ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { onPick(Clip(System.nanoTime(), video.path, video.name, video.durationMs, 0L, video.durationMs)) }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    VideoThumb(video, Modifier.width(80.dp).height(45.dp))
-                    PickNumber(number(video.path))
-                    Column(Modifier.weight(1f)) {
-                        Text(video.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                        Text(durationLabel(video.durationMs), style = MaterialTheme.typography.bodySmall)
+                Card(onClick = { onPick(Clip(System.nanoTime(), video.path, video.name, video.durationMs, 0L, video.durationMs)) }) {
+                    Box {
+                        VideoThumb(video, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                        PickNumber(number(video.path), Modifier.align(Alignment.TopEnd).padding(6.dp))
+                        Text(
+                            durationLabel(video.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(6.dp)
+                                .background(Color.Black.copy(alpha = 0.6f))
+                                .padding(horizontal = 4.dp),
+                        )
                     }
+                    TruncatedText(
+                        video.name,
+                        mode = look.truncation,
+                        maxLines = look.titleLines,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth().padding(8.dp),
+                    )
                 }
             }
         }

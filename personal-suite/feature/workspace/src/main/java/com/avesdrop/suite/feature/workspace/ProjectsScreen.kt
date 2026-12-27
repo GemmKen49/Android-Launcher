@@ -57,43 +57,45 @@ internal fun ProjectsScreen(store: ProjectStore, onOpen: (String) -> Unit, onNew
         }
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
-        Text("Workspace", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(16.dp))
-        Button(
-            onClick = { choosing = true },
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(72.dp),
-        ) {
-            Icon(painterResource(CoreR.drawable.ic_s_add), contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("New project", style = MaterialTheme.typography.titleMedium)
-        }
-        Text("Projects", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(16.dp))
-
-        val list = cards
-        when {
-            list == null -> Unit
-            list.isEmpty() -> Text(
-                "No projects yet",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-            else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(160.dp),
-                state = rememberKeptGridState("workspace:projects"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxSize(),
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Text("Workspace", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(16.dp))
+            Button(
+                onClick = { choosing = true },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(72.dp),
             ) {
-                items(list, key = { it.project.id }) { card ->
-                    ProjectTile(
-                        card,
-                        onOpen = { onOpen(card.project.id) },
-                        onRename = { renaming = card.project },
-                        onDuplicate = { change { store.duplicate(card.project.id) } },
-                        onDelete = { deleting = card.project },
-                    )
+                Icon(painterResource(CoreR.drawable.ic_s_add), contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("New project", style = MaterialTheme.typography.titleMedium)
+            }
+            Text("Projects", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(16.dp))
+
+            val list = cards
+            when {
+                list == null -> Unit
+                list.isEmpty() -> Text(
+                    "No projects yet",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Adaptive(160.dp),
+                    state = rememberKeptGridState("workspace:projects"),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(list, key = { it.project.id }) { card ->
+                        ProjectTile(
+                            card,
+                            onOpen = { onOpen(card.project.id) },
+                            onRename = { renaming = card.project },
+                            onDuplicate = { change { store.duplicate(card.project.id) } },
+                            onDelete = { deleting = card.project },
+                        )
+                    }
                 }
             }
         }

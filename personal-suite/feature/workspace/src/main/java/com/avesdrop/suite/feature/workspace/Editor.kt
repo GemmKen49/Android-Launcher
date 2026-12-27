@@ -112,6 +112,11 @@ internal fun EditorPage(
     val selected = layers.firstOrNull { it.id == selectedId }
     var pickLane by remember { mutableStateOf<Lane?>(null) }
     var askFade by remember { mutableStateOf(false) }
+    var selectedOverlayId by remember { mutableStateOf<Long?>(null) }
+    val selectedOverlay = project.overlays.firstOrNull { it.id == selectedOverlayId }
+    var editing by remember { mutableStateOf<Overlay?>(null) } // the text or picture whose panel is open
+    var pickOverlay by remember { mutableStateOf(false) }
+    var askOverlayLength by remember { mutableStateOf(false) }
     var undoStack by remember { mutableStateOf(emptyList<String>()) }
     var redoStack by remember { mutableStateOf(emptyList<String>()) }
     var timeMs by remember { mutableLongStateOf(0L) }
@@ -451,6 +456,43 @@ internal fun EditorPage(
         }
     }
 
+    fun commitOverlays(new: List<Overlay>) = save(decodeProject(json).copy(overlays = new))
+
+    fun updateOverlay(overlay: Overlay) {
+        val now = decodeProject(json).overlays
+        val new = now.replacingOrAdding(overlay)
+        if (new != now) commitOverlays(new)
+    }
+
+    fun selectOverlay(id: Long) {
+        selectedId = null
+        selectedOverlayId = id
+    }
+
+    /** Opens the panel for a new text or picture at the playhead; nothing is kept until it is applied. */
+    fun newOverlay(kind: OverlayKind, path: String = "") {
+        if (exo.isPlaying) exo.pause()
+        val (at, length) = overlaySpan(timeMs, clips.totalMs())
+        val size = if (kind == OverlayKind.Text) TEXT_DEFAULT_SIZE else IMAGE_DEFAULT_SIZE
+        selectedId = null
+        selectedOverlayId = null
+        editing = Overlay(System.nanoTime(), kind, at, length, size, path = path)
+        if (!editing!!.isShownAt(timeMs)) setTime(at)
+    }
+
+    fun editOverlay(overlay: Overlay) {
+        if (exo.isPlaying) exo.pause()
+        editing = overlay
+        if (!overlay.isShownAt(timeMs)) setTime(overlay.atMs)
+    }
+
+    fun applyOverlay() {
+        val draft = editing ?: return
+        editing = null
+        updateOverlay(draft)
+        selectedOverlayId = draft.id
+    }
+
     fun openPanel(which: Panel) {
         val clip = current ?: return
         if (exo.isPlaying) exo.pause()
@@ -495,7 +537,13 @@ internal fun EditorPage(
     }
 
     /** Runs the export into [output]; [done] is called on the main thread when the file is complete. */
-    fun render(list: List<Clip>, size: FrameSize?, output: File, done: () -> Unit) {
+    fun render(
+        list: List<Clip>,
+        size: FrameSize?,
+        output: File,
+        overlays: List<Pair<Overlay, Bitmap>> = emptyList(),
+        done: () -> Unit,
+    ) {
         val sounds = layers
         val played = if (decodeProject(json).silenced) list.map { it.copy(volume = 0f) } else list
         exportProgress = 0f
@@ -515,7 +563,7 @@ internal fun EditorPage(
             })
         if (size != null) builder.setVideoMimeType(MimeTypes.VIDEO_H264)
         val built = builder.build()
-        runCatching { built.start(buildComposition(played, sounds, size), output.path) }
+        runCatching { built.start(buildComposition(played, sounds, size, overlays), output.path) }
             .onSuccess {
                 rendering = output
                 transformer = built
@@ -534,8 +582,16 @@ internal fun EditorPage(
             val ratio = project.ratio
             val resolution = project.resolution
             val size = withContext(Dispatchers.IO) { outputSize(list, ratio, resolution) }
+            val tops = project.overlays.filter { it.atMs < list.totalMs() }
+            val drawn = withContext(Dispatchers.IO) {
+                if (size == null) emptyList() else tops.mapNotNull { o -> renderOverlay(o, size.width)?.let { o to it } }
+            }
             preparing = false
-            render(list, size, output) {
+            if (size != null && drawn.size < tops.size) {
+                toast("Couldn't draw a text or picture on top. Is its file still there?")
+                return@launch
+            }
+            render(list, size, output, drawn) {
                 MediaScannerConnection.scanFile(context.applicationContext, arrayOf(output.path), null, null)
                 toast("Saved ${output.name} in Movies/Edited")
                 onExported(latestJson)
@@ -630,9 +686,11 @@ internal fun EditorPage(
 
     BackHandler {
         when {
+            editing != null -> editing = null
             panel != null -> panel = null
             fullscreen -> fullscreen = false
             selectedId != null -> selectedId = null
+            selectedOverlayId != null -> selectedOverlayId = null
             menu != Menu.Root -> menu = Menu.Root
             transformer == null && !saving && !preparing -> onClose()
         }
@@ -664,7 +722,29 @@ internal fun EditorPage(
                     val ratio = shape?.let { it.width.toFloat() / it.height }
                     // While the panel is open its clip shows the colors being tried.
                     val shown = if (panel != null && current.id == panelClip) current.copy(look = draft) else current
-                    ClipPreview(exo, shown, playing, if (ratio != null) Modifier.aspectRatio(ratio) else Modifier.fillMaxSize())
+                    Box(if (ratio != null) Modifier.aspectRatio(ratio) else Modifier.fillMaxSize()) {
+                        ClipPreview(exo, shown, playing, Modifier.fillMaxSize())
+                        // Overlays need the picture's true shape to be placed right.
+                        if (ratio != null) {
+                            val draftTop = editing
+                            val tops = if (draftTop == null) project.overlays else project.overlays.replacingOrAdding(draftTop)
+                            val at = timeMs.coerceAtMost(clips.totalMs() - 1)
+                            OverlayLayer(
+                                overlays = tops.filter { it.id == draftTop?.id || it.isShownAt(at) },
+                                selectedId = draftTop?.id ?: selectedOverlayId.takeUnless { fullscreen },
+                                onSelect = { if (editing == null && panel == null) selectOverlay(it) },
+                                onMove = { id, x, y ->
+                                    val open = editing
+                                    if (open != null && open.id == id) {
+                                        editing = open.copy(x = x, y = y)
+                                    } else if (open == null) {
+                                        decodeProject(json).overlays.firstOrNull { it.id == id }?.let { updateOverlay(it.copy(x = x, y = y)) }
+                                    }
+                                },
+                                modifier = Modifier.matchParentSize(),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -673,8 +753,8 @@ internal fun EditorPage(
             timeMs = timeMs,
             totalMs = clips.totalMs(),
             playing = playing,
-            canUndo = undoStack.isNotEmpty(),
-            canRedo = redoStack.isNotEmpty(),
+            canUndo = undoStack.isNotEmpty() && editing == null,
+            canRedo = redoStack.isNotEmpty() && editing == null,
             fullscreen = fullscreen,
             onPlay = { togglePlay() },
             onUndo = { undo() },
@@ -683,7 +763,10 @@ internal fun EditorPage(
         )
 
         val panelTarget = clips.firstOrNull { it.id == panelClip }
-        if (!fullscreen && panel != null && panelTarget != null) {
+        val open = editing
+        if (!fullscreen && open != null) {
+            OverlayPanel(open, { editing = it }, { editing = null }, { applyOverlay() })
+        } else if (!fullscreen && panel != null && panelTarget != null) {
             if (panel == Panel.Filters) {
                 FilterPanel(panelTarget, draft, { draft = it }, { panel = null }, { applyLook(true) }, { applyLook(false) })
             } else {
@@ -695,8 +778,9 @@ internal fun EditorPage(
                     project = project,
                     timeMs = timeMs,
                     pxPerMs = pxPerMs,
-                    selectedClip = located?.index?.takeIf { menu == Menu.Edit && selected == null },
+                    selectedClip = located?.index?.takeIf { menu == Menu.Edit && selected == null && selectedOverlay == null },
                     selectedLayer = selected?.id,
+                    selectedOverlay = selectedOverlay?.id,
                 ),
                 actions = TimelineActions(
                     scrubStart = {
@@ -708,10 +792,15 @@ internal fun EditorPage(
                     zoom = { zoom = (zoom * it).coerceIn(0.1f, 6f) },
                     clip = { index ->
                         selectedId = null
+                        selectedOverlayId = null
                         menu = Menu.Edit
                         if (located?.index != index) setTime(clips.startOf(index))
                     },
-                    layer = { selectedId = it },
+                    layer = {
+                        selectedOverlayId = null
+                        selectedId = it
+                    },
+                    overlay = { selectOverlay(it) },
                     addClip = { pick() },
                     addSound = { pick(Lane.Music) },
                     mute = { save(decodeProject(json).copy(muted = !project.muted)) },
@@ -739,6 +828,25 @@ internal fun EditorPage(
                     Tool("Volume", R.drawable.ic_ws_volume) { askVolume = true },
                     Tool("Fade", R.drawable.ic_ws_fade) { askFade = true },
                     Tool("Delete", CoreR.drawable.ic_s_delete) { commitLayers(layers.filterNot { it.id == selected.id }) },
+                )
+                selectedOverlay != null -> listOf(
+                    Tool("Edit", CoreR.drawable.ic_s_edit) { editOverlay(selectedOverlay) },
+                    Tool("Move here", R.drawable.ic_ws_move_here) {
+                        updateOverlay(selectedOverlay.copy(atMs = overlaySpan(timeMs, clips.totalMs()).first))
+                    },
+                    Tool("Start here", R.drawable.ic_ws_cut_before) {
+                        selectedOverlay.startingAt(timeMs)?.let { updateOverlay(it) } ?: toast("Move the playhead before its end")
+                    },
+                    Tool("End here", R.drawable.ic_ws_cut_after) {
+                        selectedOverlay.endingAt(timeMs)?.let { updateOverlay(it) } ?: toast("Move the playhead after its start")
+                    },
+                    Tool("Length", R.drawable.ic_ws_length) { askOverlayLength = true },
+                    Tool("Duplicate", CoreR.drawable.ic_s_copy) {
+                        val copy = selectedOverlay.copy(id = System.nanoTime(), y = (selectedOverlay.y + 0.1f).coerceAtMost(1f))
+                        updateOverlay(copy)
+                        selectedOverlayId = copy.id
+                    },
+                    Tool("Delete", CoreR.drawable.ic_s_delete) { commitOverlays(project.overlays.filterNot { it.id == selectedOverlay.id }) },
                 )
                 menu == Menu.Edit -> {
                     val visualClip = hasClip && current?.kind != ClipKind.Audio
@@ -783,9 +891,11 @@ internal fun EditorPage(
                 else -> listOfNotNull(
                     Tool("Edit", CoreR.drawable.ic_s_cut, hasClip) { menu = Menu.Edit },
                     Tool("Audio", R.drawable.ic_ws_music, hasClip) { menu = Menu.Audio },
+                    if (audioOnly) null else Tool("Text", R.drawable.ic_ws_text, hasClip) { newOverlay(OverlayKind.Text) },
+                    if (audioOnly) null else Tool("Overlay", R.drawable.ic_ws_overlay, hasClip) { pickOverlay = true },
                     if (audioOnly) null else Tool("Aspect ratio", R.drawable.ic_ws_ratio, hasClip) { menu = Menu.Ratio },
-                    Tool("Clear", CoreR.drawable.ic_s_clear_all, clips.isNotEmpty() || layers.isNotEmpty()) {
-                        save(decodeProject(json).copy(clips = emptyList(), layers = emptyList()), 0L)
+                    Tool("Clear", CoreR.drawable.ic_s_clear_all, clips.isNotEmpty() || layers.isNotEmpty() || project.overlays.isNotEmpty()) {
+                        save(decodeProject(json).copy(clips = emptyList(), layers = emptyList(), overlays = emptyList()), 0L)
                     },
                 )
             }
@@ -793,6 +903,7 @@ internal fun EditorPage(
                 tools = tools,
                 onBack = when {
                     selected != null -> ({ selectedId = null })
+                    selectedOverlay != null -> ({ selectedOverlayId = null })
                     menu != Menu.Root -> ({ menu = Menu.Root })
                     else -> null
                 },
@@ -821,6 +932,37 @@ internal fun EditorPage(
                 picking = null
                 pickLane = null
             },
+        )
+    }
+
+    if (pickOverlay) {
+        MediaPickerDialog(
+            kind = ClipKind.Image,
+            lane = null,
+            onKind = {},
+            onPick = { picked ->
+                pickOverlay = false
+                picked.firstOrNull()?.let { newOverlay(OverlayKind.Image, it.path) }
+            },
+            onDismiss = { pickOverlay = false },
+            single = "Add on top",
+        )
+    }
+
+    if (askOverlayLength && selectedOverlay != null) {
+        var seconds by remember(selectedOverlay.id) { mutableFloatStateOf(selectedOverlay.durationMs / 1000f) }
+        val longest = (maxOf(30_000L, clips.totalMs(), selectedOverlay.durationMs)) / 1000f
+        AlertDialog(
+            onDismissRequest = { askOverlayLength = false },
+            title = { Text("Show for ${String.format(Locale.US, "%.1f", seconds)} s") },
+            text = { Slider(value = seconds, onValueChange = { seconds = it }, valueRange = 0.3f..longest) },
+            confirmButton = {
+                TextButton(onClick = {
+                    askOverlayLength = false
+                    updateOverlay(selectedOverlay.copy(durationMs = (seconds * 10).roundToInt() * 100L))
+                }) { Text("Apply") }
+            },
+            dismissButton = { TextButton(onClick = { askOverlayLength = false }) { Text("Cancel") } },
         )
     }
 
