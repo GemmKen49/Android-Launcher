@@ -59,7 +59,6 @@ internal fun PhotoEditorPage(
     val context = LocalContext.current
     var edit by remember { mutableStateOf(runCatching { decodeRecipe(saved.data) }.getOrNull()) }
     var saving by remember { mutableStateOf(false) }
-    var deleted by remember { mutableStateOf(false) }
     val latest by rememberUpdatedState(edit)
     LaunchedEffect(edit) {
         delay(300)
@@ -67,7 +66,7 @@ internal fun PhotoEditorPage(
         withContext(Dispatchers.IO) { store.save(saved.id, recipe.toJson()) }
     }
     DisposableEffect(Unit) {
-        onDispose { if (!deleted) latest?.let { store.save(saved.id, it.toJson()) } }
+        onDispose { latest?.let { store.save(saved.id, it.toJson()) } }
     }
     BackHandler { if (!saving) onClose() }
 
@@ -92,11 +91,6 @@ internal fun PhotoEditorPage(
             store.save(saved.id, kept.toJson())
             store.markExported(saved.id)
             onKept()
-            onClose()
-        },
-        onDiscard = {
-            deleted = true
-            store.delete(saved.id)
             onClose()
         },
         onClose = { if (!saving) onClose() },

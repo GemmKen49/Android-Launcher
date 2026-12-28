@@ -93,6 +93,7 @@ internal class Scene(private val frameWidth: Int, private val frameHeight: Int) 
 
     private val stills = HashMap<Long, Still>()
     private val videos = HashMap<Long, Video>()
+    private val moving = HashMap<String, MovingPicture?>()
     private val source = Rect()
     private val target = RectF()
 
@@ -123,8 +124,18 @@ internal class Scene(private val frameWidth: Int, private val frameHeight: Int) 
             val wanted = even(min(reader.width.toFloat(), place.width / (crop.right - crop.left)).roundToInt())
             picture = reader.frameAt(clip.sourceAt(timeMs) * 1000, wanted, keyed) ?: return
         } else {
-            val still = still(clip)
-            picture = if (keyed) still.keyed ?: keyedCopy(still.plain, clip).also { still.keyed = it } else still.plain
+            val animation = if (clip.kind != ClipKind.Image) {
+                null
+            } else {
+                moving.getOrElse(clip.path) { loadMoving(clip.path).also { moving[clip.path] = it } }
+            }
+            picture = if (animation != null) {
+                val frame = animation.frameAt(timeMs - clip.atMs)
+                if (keyed) keyedCopy(frame, clip) else frame
+            } else {
+                val still = still(clip)
+                if (keyed) still.keyed ?: keyedCopy(still.plain, clip).also { still.keyed = it } else still.plain
+            }
             place = placed(clip, picture.width.toFloat(), picture.height.toFloat(), frameWidth.toFloat(), frameHeight.toFloat())
         }
         val crop = clip.crop
@@ -161,6 +172,7 @@ internal class Scene(private val frameWidth: Int, private val frameHeight: Int) 
         videos.values.forEach { it.reader.close() }
         videos.clear()
         stills.clear()
+        moving.clear()
     }
 }
 

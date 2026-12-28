@@ -341,8 +341,8 @@ internal fun Stage(
         val chosen = (live?.takeIf { it.id == selectedId } ?: visible.firstOrNull { it.id == selectedId })
         val chosenPlace = chosen?.let { place(it) }
         if (chosen != null && chosenPlace != null) {
-            Handle(handle(chosen, chosenPlace, up = false), knob, R.drawable.ic_ws_resize)
-            Handle(handle(chosen, chosenPlace, up = true), knob, R.drawable.ic_ws_rotate)
+            Knob(handle(chosen, chosenPlace, up = false), knob, R.drawable.ic_ws_resize)
+            Knob(handle(chosen, chosenPlace, up = true), knob, R.drawable.ic_ws_rotate)
         }
     }
 }
@@ -366,8 +366,9 @@ private fun Checkerboard(modifier: Modifier) {
     }
 }
 
+/** A round button for dragging, centered at [at] of the frame it is in. */
 @Composable
-private fun Handle(at: Offset, radius: Float, icon: Int) {
+internal fun Knob(at: Offset, radius: Float, icon: Int) {
     val size = with(LocalDensity.current) { (radius * 2).toDp() }
     Box(
         Modifier
@@ -417,7 +418,11 @@ private fun ClipItem(
             val plain by produceState<Bitmap?>(null, clip.path, side) {
                 value = withContext(Dispatchers.IO) { loadPicture(clip.path, side) }
             }
-            val loaded = plain ?: return
+            val still = plain ?: return
+            val animation by produceState<MovingPicture?>(null, clip.path) {
+                value = withContext(Dispatchers.IO) { loadMoving(clip.path) }
+            }
+            val loaded = animation?.let { movingFrame(it, timeMs - clip.atMs) } ?: still
             picture = if (clip.isKeyedAt(timeMs)) {
                 val keyed by produceState<Bitmap?>(null, loaded, clip.keys, clip.keyStrength) {
                     value = withContext(Dispatchers.Default) { keyedCopy(loaded, clip) }
@@ -496,6 +501,18 @@ private fun ClipItem(
             }
         }
     }
+}
+
+/** The frame of an animated picture at [timeMs] into its clip, put together away from the screen's thread. */
+@Composable
+private fun movingFrame(animation: MovingPicture, timeMs: Long): Bitmap? {
+    val time by rememberUpdatedState(timeMs)
+    val frame by produceState<Bitmap?>(null, animation) {
+        snapshotFlow { animation.indexAt(time) }.conflate().collect {
+            value = withContext(Dispatchers.Default) { animation.frameAt(time) }
+        }
+    }
+    return frame
 }
 
 /** The frame of a green screen video, read here as the export reads it, so the color is really taken out. */

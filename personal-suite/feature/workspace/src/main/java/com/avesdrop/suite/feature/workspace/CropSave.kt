@@ -140,8 +140,8 @@ internal fun saveEdit(
                 if (pdf) {
                     writePdf(cropped, out)
                 } else {
-                    // JPEG has no see-through: without a white sheet underneath, those areas would turn black.
-                    val flat = if (isJpeg && cropped.hasAlpha()) onWhite(cropped) else cropped
+                    // JPEG has no see-through, so those areas are saved as a checkerboard.
+                    val flat = if (isJpeg && cropped.hasAlpha()) onChecks(cropped) else cropped
                     check(flat.compress(format, 95, out)) { "The image could not be encoded" }
                     if (flat !== cropped) flat.recycle()
                 }
@@ -162,10 +162,19 @@ internal fun saveEdit(
     }
 }
 
-private fun onWhite(picture: Bitmap): Bitmap {
+private fun onChecks(picture: Bitmap): Bitmap {
     val out = Bitmap.createBitmap(picture.width, picture.height, Bitmap.Config.ARGB_8888)
     Canvas(out).apply {
         drawColor(Color.WHITE)
+        val side = maxOf(8, min(picture.width, picture.height) / 64)
+        val gray = Paint().apply { color = 0xFFCCCCCC.toInt() }
+        for (row in 0..picture.height / side) {
+            for (column in row % 2..picture.width / side step 2) {
+                val x = (column * side).toFloat()
+                val y = (row * side).toFloat()
+                drawRect(x, y, x + side, y + side, gray)
+            }
+        }
         drawBitmap(picture, 0f, 0f, null)
     }
     return out
@@ -202,7 +211,7 @@ private fun adjustColors(source: Bitmap, recipe: EditRecipe): Bitmap {
     return out
 }
 
-/** Draws the ink and text onto the finished, cropped picture, at the same size they had in the preview. */
+/** Erases and draws the layers on the finished, cropped picture, at the same size they had in the preview. */
 private fun annotate(bitmap: Bitmap, recipe: EditRecipe, fullWidth: Int, fullHeight: Int): Bitmap {
     if (!recipe.hasAnnotations) return bitmap
     val target = if (bitmap.isMutable) bitmap else requireNotNull(bitmap.copy(Bitmap.Config.ARGB_8888, true))
@@ -214,12 +223,14 @@ private fun annotate(bitmap: Bitmap, recipe: EditRecipe, fullWidth: Int, fullHei
     val cropHeight = (crop.bottom - crop.top).coerceAtLeast(0.0001f)
     // Output pixels per pixel of the full photo (below 1 when the decode had to be made smaller).
     val scale = target.width / (cropWidth * displayWidth)
-    drawAnnotations(
-        Canvas(target),
-        recipe,
-        { u, v -> PointF((u - crop.left) / cropWidth * target.width, (v - crop.top) / cropHeight * target.height) },
-        min(displayWidth, displayHeight) * scale,
-    )
+    val canvas = Canvas(target)
+    val toPx = { u: Float, v: Float -> PointF((u - crop.left) / cropWidth * target.width, (v - crop.top) / cropHeight * target.height) }
+    val unit = min(displayWidth, displayHeight) * scale
+    if (recipe.erased.isNotEmpty()) {
+        target.setHasAlpha(true) // or a PNG of a photo would be written without its holes
+        erasePhoto(canvas, recipe, toPx, unit)
+    }
+    drawLayers(canvas, recipe, toPx, unit)
     return target
 }
 

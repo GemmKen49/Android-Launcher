@@ -1,6 +1,9 @@
 package com.avesdrop.suite.feature.workspace
 
-/** The colors of a clip or photo: a ready-made [filter] on top of the four adjustments. */
+/**
+ * The colors of a clip or photo: ready-made filters on top of the four adjustments. [filter] holds their ids in the
+ * order they are applied, with commas between.
+ */
 internal data class Look(
     val filter: String = "",
     val brightness: Float = 0f, // -1..1
@@ -9,6 +12,19 @@ internal data class Look(
     val warmth: Float = 0f, // -1 (cool) .. 1 (warm)
 ) {
     val isPlain: Boolean get() = this == Look()
+
+    val filters: List<Filter> get() = filter.split(',').mapNotNull { id -> Filter.entries.firstOrNull { it.id == id && it != Filter.None } }
+
+    /** With [added] put on last, or taken off when it is already on. None takes them all off. */
+    fun toggled(added: Filter): Look {
+        val now = filters
+        val next = when (added) {
+            Filter.None -> emptyList()
+            in now -> now - added
+            else -> now + added
+        }
+        return copy(filter = next.joinToString(",") { it.id })
+    }
 }
 
 // Color matrices are 4 rows of 5, as Android uses them: what goes into red, green, blue and alpha, then an offset (0..255).
@@ -88,7 +104,7 @@ internal fun concat(first: FloatArray, then: FloatArray): FloatArray = FloatArra
 internal fun lookMatrix(look: Look): FloatArray {
     var result = adjustMatrix(look.brightness, look.contrast, look.saturation)
     if (look.warmth != 0f) result = concat(result, tint(look.warmth * 30f, 0f, -look.warmth * 30f))
-    Filter.entries.firstOrNull { it.id == look.filter }?.matrix?.let { result = concat(result, it) }
+    look.filters.forEach { filter -> filter.matrix?.let { result = concat(result, it) } }
     return result
 }
 

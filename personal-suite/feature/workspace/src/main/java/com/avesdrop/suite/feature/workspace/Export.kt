@@ -202,7 +202,7 @@ internal fun buildComposition(
     black: File? = null,
 ): Composition {
     val total = clips.totalMs()
-    val plain = size != null && clips.hasPlainBase()
+    val plain = size != null && clips.hasPlainBase { it.kind == ClipKind.Image && isAnimated(it.path) }
     val items = if (size == null) {
         clips.map { mainItem(it, null, muted = false) }
     } else if (plain) {

@@ -1,11 +1,13 @@
 package com.avesdrop.suite.feature.workspace
 
 import android.graphics.Bitmap
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.ImageDecoder
+import android.graphics.Paint
 import android.graphics.PointF
+import android.graphics.RectF
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,10 +18,13 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -32,29 +37,32 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.avesdrop.suite.core.media.NamePromptDialog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.ui.res.painterResource
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
+import com.avesdrop.suite.core.R as CoreR
 
 /** A downscaled upright copy for display, plus the full pixel size of the image. */
 private class CropPreview(val source: Bitmap, val fullWidth: Int, val fullHeight: Int)
@@ -318,18 +326,19 @@ private val PRESETS = listOf(
 )
 
 
-internal enum class EditTool(val label: String) {
-    Crop("Crop"),
-    Adjust("Adjust"),
-    Draw("Draw"),
-    Words("Text"),
+internal enum class EditTool(val label: String, val icon: Int) {
+    Crop("Crop", R.drawable.ic_ws_crop),
+    Adjust("Adjust", R.drawable.ic_ws_adjust),
+    Draw("Draw", R.drawable.ic_ws_brush),
+    Erase("Eraser", R.drawable.ic_ws_eraser),
+    Layers("Layers", R.drawable.ic_ws_layers),
 }
 
-private val PALETTE = listOf(0xFFFF3B30, 0xFFFFCC00, 0xFF34C759, 0xFF0A84FF, 0xFFFFFFFF, 0xFF000000).map { it.toInt() }
+private val TEXT_SHARE = 0.02f..0.4f // a text's size as a part of the photo's shorter side
 
 /**
  * The Editor for one photo. Everything you do lives in [recipe] (settings, not pixels), which the caller keeps, so
- * the edit survives switching away. Save asks for a copy or an overwrite; Discard throws the edit away.
+ * the edit survives switching away. Save asks for a copy or an overwrite.
  */
 @Composable
 internal fun EditorScreen(
@@ -337,7 +346,6 @@ internal fun EditorScreen(
     recipe: EditRecipe,
     onRecipe: (EditRecipe) -> Unit,
     onSaved: (CropOutput) -> Unit,
-    onDiscard: () -> Unit,
     onClose: () -> Unit,
     onLibraryChanged: () -> Unit,
     onBusy: (Boolean) -> Unit,
@@ -351,10 +359,10 @@ internal fun EditorScreen(
     Box(modifier.fillMaxSize()) {
         val loaded = preview
         when {
-            loaded != null -> EditorBody(path, loaded, recipe, onRecipe, onSaved, onDiscard, onClose, onLibraryChanged, onBusy)
+            loaded != null -> EditorBody(path, loaded, recipe, onRecipe, onSaved, onClose, onLibraryChanged, onBusy)
             loadFailed -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("This photo can't be opened for editing.")
-                TextButton(onClick = onDiscard) { Text("Close") }
+                TextButton(onClick = onClose) { Text("Close") }
             }
             else -> CircularProgressIndicator(Modifier.align(Alignment.Center))
         }
@@ -368,7 +376,6 @@ private fun EditorBody(
     recipe: EditRecipe,
     onRecipe: (EditRecipe) -> Unit,
     onSaved: (CropOutput) -> Unit,
-    onDiscard: () -> Unit,
     onClose: () -> Unit,
     onLibraryChanged: () -> Unit,
     onBusy: (Boolean) -> Unit,
@@ -379,103 +386,172 @@ private fun EditorBody(
     val latest by rememberUpdatedState(recipe)
     val latestOnRecipe by rememberUpdatedState(onRecipe)
 
+    fun shownWidth(turns: Int) = if (turns % 2 != 0) preview.fullHeight else preview.fullWidth
+    fun shownHeight(turns: Int) = if (turns % 2 != 0) preview.fullWidth else preview.fullHeight
+
     val state = remember(preview) {
-        val odd = recipe.turns % 2 != 0
-        CropState(if (odd) preview.fullHeight else preview.fullWidth, if (odd) preview.fullWidth else preview.fullHeight).also {
+        CropState(shownWidth(recipe.turns), shownHeight(recipe.turns)).also {
             it.l = recipe.crop.left
             it.t = recipe.crop.top
             it.r = recipe.crop.right
             it.b = recipe.crop.bottom
         }
     }
-    // The crop frame is edited in `state`; this mirrors it into the recipe so it is saved with everything else.
-    LaunchedEffect(state) {
-        snapshotFlow { state.fractions() }.collect { fractions ->
-            if (fractions != latest.crop) latestOnRecipe(latest.copy(crop = fractions))
+    // The frame follows the recipe when undo or redo changes it; a drag of the frame is written back when it ends.
+    LaunchedEffect(recipe.turns, recipe.flip, recipe.crop) {
+        if (state.imgW != shownWidth(recipe.turns) || state.imgH != shownHeight(recipe.turns)) {
+            state.reset(shownWidth(recipe.turns), shownHeight(recipe.turns))
         }
+        if (state.fractions() != recipe.crop) {
+            state.l = recipe.crop.left
+            state.t = recipe.crop.top
+            state.r = recipe.crop.right
+            state.b = recipe.crop.bottom
+        }
+    }
+    fun commitCrop() {
+        if (state.fractions() != latest.crop) latestOnRecipe(latest.copy(crop = state.fractions()))
     }
 
     var tool by rememberSaveable { mutableStateOf(EditTool.Crop) }
     var selectedPreset by remember { mutableStateOf("Free") }
-    var brushColor by remember { mutableIntStateOf(PALETTE[0]) }
+    var brushColor by remember { mutableIntStateOf(0xFFFF3B30.toInt()) }
+    var brushOpacity by remember { mutableFloatStateOf(1f) }
     var brushSize by remember { mutableFloatStateOf(0.012f) }
-    var textSize by remember { mutableFloatStateOf(0.06f) }
-    var selectedText by remember { mutableIntStateOf(-1) }
+    var eraseMode by remember { mutableStateOf(EraseMode.Layer) }
+    var eraserSize by remember { mutableFloatStateOf(0.04f) }
+    var selected by remember { mutableStateOf(-1L) }
     var currentStroke by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
-    var askText by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) } // the dialog for a new text
+    var rewording by remember { mutableStateOf<Long?>(null) }
+    var pickingFilter by remember { mutableStateOf(false) }
+    var comparing by remember { mutableStateOf(false) }
+    var gesturing by remember { mutableStateOf(false) }
     var askHowToSave by remember { mutableStateOf(false) }
-    var confirmDiscard by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     val savingNow by rememberUpdatedState(saving)
     DisposableEffect(saving) {
         onBusy(saving)
         onDispose { onBusy(false) } // also when the editor closes itself right after saving
     }
-    val white = ButtonDefaults.textButtonColors(contentColor = Color.White)
 
-    val shown = remember(preview, recipe.turns, recipe.flip) { orient(preview.source, recipe.turns, recipe.flip).asImageBitmap() }
-    val colorFilter = remember(recipe.look) { colorFilterFor(recipe.look) }
+    // ---- undo and redo ----
+    val history = remember(path) { History(recipe) }
+    var steps by remember { mutableIntStateOf(0) } // the history isn't watched, so this says when it moved
+    LaunchedEffect(recipe, gesturing) {
+        if (!gesturing) {
+            delay(350)
+            history.record(recipe)
+            steps++
+        }
+    }
+    val canUndo = steps >= 0 && (history.canUndo || recipe != history.current)
+    val canRedo = steps >= 0 && history.canRedo && recipe == history.current
+    fun undo() {
+        history.record(latest)
+        latestOnRecipe(history.undo())
+        steps++
+    }
+    fun redo() {
+        latestOnRecipe(history.redo())
+        steps++
+    }
+
+    val shown = remember(preview, recipe.turns, recipe.flip) { orient(preview.source, recipe.turns, recipe.flip) }
 
     fun applyOrientation(newTurns: Int, newFlip: Boolean) {
         val turns = ((newTurns % 4) + 4) % 4
-        val odd = turns % 2 != 0
-        state.reset(if (odd) preview.fullHeight else preview.fullWidth, if (odd) preview.fullWidth else preview.fullHeight)
+        state.reset(shownWidth(turns), shownHeight(turns))
         selectedPreset = "Free"
         latestOnRecipe(latest.copy(turns = turns, flip = newFlip, crop = CropFractions(0f, 0f, 1f, 1f)))
     }
 
-    /** A point of the view as a point of the upright photo. */
-    fun pointInSource(point: Offset): Pair<Float, Float> {
+    /** A point of the view as a point of the shown picture, 0..1 each way. */
+    fun onScreen(point: Offset): Pair<Float, Float> {
         val b = state.bounds
         val u = if (b.width > 0f) ((point.x - b.left) / b.width).coerceIn(0f, 1f) else 0f
         val v = if (b.height > 0f) ((point.y - b.top) / b.height).coerceIn(0f, 1f) else 0f
+        return Pair(u, v)
+    }
+
+    /** A point of the view as a point of the upright photo. */
+    fun pointInSource(point: Offset): Pair<Float, Float> {
+        val (u, v) = onScreen(point)
         return mapToSource(u, v, latest.turns, latest.flip)
     }
 
-    fun noteAt(point: Offset, radius: Float): Int {
+    /** Where a text sits in the view: its center and the half sides of its box. */
+    fun boxOf(r: EditRecipe, note: TextNote): Pair<Offset, Size> {
         val b = state.bounds
-        var best = -1
-        var bestDistance = radius
-        latest.texts.forEachIndexed { index, note ->
-            val (u, v) = mapToDisplay(note.x, note.y, latest.turns, latest.flip)
-            val dx = b.left + u * b.width - point.x
-            val dy = b.top + v * b.height - point.y
-            val distance = sqrt(dx * dx + dy * dy)
-            if (distance < bestDistance) {
-                bestDistance = distance
-                best = index
-            }
+        val (u, v) = mapToDisplay(note.x, note.y, r.turns, r.flip)
+        val (w, h) = textExtent(note)
+        val unit = note.size * min(b.width, b.height)
+        return Pair(Offset(b.left + u * b.width, b.top + v * b.height), Size(w * unit / 2, h * unit / 2))
+    }
+
+    fun textAt(point: Offset, reach: Float): Layer? = latest.layers.lastOrNull { layer ->
+        val note = layer.note ?: return@lastOrNull false
+        val (center, half) = boxOf(latest, note)
+        insideTurned(point.x - center.x, point.y - center.y, max(half.width, reach), max(half.height, reach), note.rotation)
+    }
+
+    fun knobAt(center: Offset, half: Size, rotation: Float, up: Boolean): Offset {
+        val (x, y) = turned(half.width, if (up) -half.height else half.height, rotation)
+        return Offset(center.x + x, center.y + y)
+    }
+
+    fun updateNote(id: Long, change: (TextNote) -> TextNote) {
+        latestOnRecipe(latest.copy(layers = latest.layers.updated(id) { it.copy(note = it.note?.let(change)) }))
+    }
+
+    /** A stroke of the eraser as [layer] keeps it: a text's holes are relative to the text. */
+    fun erasedFrom(r: EditRecipe, layer: Layer, stroke: InkStroke): Layer {
+        val note = layer.note ?: return layer.copy(strokes = layer.strokes + stroke)
+        val width = shownWidth(r.turns).toFloat()
+        val height = shownHeight(r.turns).toFloat()
+        val short = min(width, height)
+        val (cu, cv) = mapToDisplay(note.x, note.y, r.turns, r.flip)
+        val local = stroke.points.map { (x, y) ->
+            val (u, v) = mapToDisplay(x, y, r.turns, r.flip)
+            toTextSpace(u, v, cu, cv, note, width / short, height / short)
         }
-        return best
+        return layer.copy(strokes = layer.strokes + stroke.copy(width = stroke.width / note.size, points = local))
     }
 
-    fun moveNote(index: Int, delta: Offset) {
-        val b = state.bounds
-        if (b.width <= 0f || b.height <= 0f || index !in latest.texts.indices) return
-        val note = latest.texts[index]
-        val (u, v) = mapToDisplay(note.x, note.y, latest.turns, latest.flip)
-        val (nx, ny) = mapToSource(
-            (u + delta.x / b.width).coerceIn(0f, 1f),
-            (v + delta.y / b.height).coerceIn(0f, 1f),
-            latest.turns,
-            latest.flip,
-        )
-        latestOnRecipe(latest.copy(texts = latest.texts.mapIndexed { i, n -> if (i == index) n.copy(x = nx, y = ny) else n }))
-    }
-
-    fun updateSelectedNote(change: (TextNote) -> TextNote) {
-        val index = selectedText
-        if (index in latest.texts.indices) {
-            latestOnRecipe(latest.copy(texts = latest.texts.mapIndexed { i, n -> if (i == index) change(n) else n }))
+    /** [r] with the brush or eraser having gone over [points], and the layer that is selected afterwards. */
+    fun stroked(r: EditRecipe, points: List<Pair<Float, Float>>): Pair<EditRecipe, Long> {
+        if (tool == EditTool.Erase) {
+            val stroke = InkStroke(0, eraserSize, points, erase = true)
+            val result = when (eraseMode) {
+                EraseMode.Layer -> r.copy(layers = r.layers.updated(selected) { erasedFrom(r, it, stroke) })
+                EraseMode.Image -> r.copy(erased = r.erased + stroke)
+                EraseMode.All -> r.copy(erased = r.erased + stroke, layers = r.layers.map { erasedFrom(r, it, stroke) })
+            }
+            return Pair(result, selected)
+        }
+        val color = (brushColor and 0xFFFFFF) or ((brushOpacity * 255).roundToInt().coerceIn(1, 255) shl 24)
+        val stroke = InkStroke(color, brushSize, points)
+        val drawing = r.layers.firstOrNull { it.id == selected && !it.isText }
+        return if (drawing != null) {
+            Pair(r.copy(layers = r.layers.updated(drawing.id) { it.copy(strokes = it.strokes + stroke) }), drawing.id)
+        } else {
+            // With no drawing selected, one is started on top.
+            val id = r.layers.nextId()
+            Pair(r.copy(layers = r.layers + Layer(id, listOf(stroke))), id)
         }
     }
 
     fun commitStroke() {
         val points = currentStroke
         currentStroke = emptyList()
-        if (points.isNotEmpty()) {
-            latestOnRecipe(latest.copy(strokes = latest.strokes + InkStroke(brushColor, brushSize, points)))
+        if (points.isEmpty()) return
+        if (tool == EditTool.Erase && eraseMode == EraseMode.Layer && latest.layers.none { it.id == selected }) {
+            Toast.makeText(context, "Choose a layer to erase from first", Toast.LENGTH_SHORT).show()
+            return
         }
+        val (result, id) = stroked(latest, points)
+        selected = id
+        latestOnRecipe(result)
     }
 
     fun save(overwrite: Boolean, name: String, extension: String) {
@@ -493,301 +569,428 @@ private fun EditorBody(
         }
     }
 
+    // The tools keep one height, so that the picture above them never changes size.
+    val panelHeight = min(300, (LocalConfiguration.current.screenHeightDp * 0.38f).roundToInt()).dp
+
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose, enabled = !saving) {
-                Icon(painterResource(com.avesdrop.suite.core.R.drawable.ic_s_close), contentDescription = "Close")
+                Icon(painterResource(CoreR.drawable.ic_s_close), contentDescription = "Close")
             }
-            TextButton(onClick = { confirmDiscard = true }, enabled = !saving) { Text("Discard") }
             Text(
                 text = File(path).name,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
                 style = MaterialTheme.typography.titleSmall,
             )
+            IconButton(onClick = { undo() }, enabled = canUndo && !saving) {
+                Icon(painterResource(R.drawable.ic_ws_undo), contentDescription = "Undo")
+            }
+            IconButton(onClick = { redo() }, enabled = canRedo && !saving) {
+                Icon(painterResource(R.drawable.ic_ws_redo), contentDescription = "Redo")
+            }
+            Box(
+                Modifier.size(48.dp).clip(CircleShape).pointerInput(Unit) {
+                    detectTapGestures(
+                        onPress = {
+                            comparing = true
+                            tryAwaitRelease()
+                            comparing = false
+                        },
+                    )
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_ws_compare),
+                    contentDescription = "Hold to see the unedited photo",
+                    tint = if (comparing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                )
+            }
             TextButton(onClick = { askHowToSave = true }, enabled = !saving) { Text("Save") }
         }
 
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(Color.Black)
-                .clipToBounds()
-                .onSizeChanged {
-                    state.viewW = it.width.toFloat()
-                    state.viewH = it.height.toFloat()
-                }
-                .pointerInput(state, tool) {
-                    when (tool) {
-                        EditTool.Crop -> {
-                            var handle = Handle.None
-                            detectDragGestures(
-                                onDragStart = { start ->
-                                    state.minSide = 56.dp.toPx()
-                                    handle = state.hit(start, 28.dp.toPx())
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .clipToBounds()
+                    .onSizeChanged {
+                        state.viewW = it.width.toFloat()
+                        state.viewH = it.height.toFloat()
+                    }
+                    .pointerInput(state, tool) {
+                        when (tool) {
+                            EditTool.Crop -> {
+                                var handle = Handle.None
+                                fun end() {
+                                    handle = Handle.None
+                                    gesturing = false
+                                    commitCrop()
+                                }
+                                detectDragGestures(
+                                    onDragStart = { start ->
+                                        state.minSide = 56.dp.toPx()
+                                        handle = state.hit(start, 28.dp.toPx())
+                                        gesturing = true
+                                    },
+                                    onDragEnd = { end() },
+                                    onDragCancel = { end() },
+                                    onDrag = { change, amount ->
+                                        if (!savingNow) {
+                                            change.consume()
+                                            // A drag that starts away from the frame moves the zoomed picture.
+                                            if (handle == Handle.None) state.panBy(amount) else state.drag(handle, amount)
+                                        }
+                                    },
+                                )
+                            }
+                            EditTool.Draw, EditTool.Erase -> detectDragGestures(
+                                onDragStart = { start -> currentStroke = listOf(pointInSource(start)) },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    currentStroke = currentStroke + pointInSource(change.position)
                                 },
-                                onDragEnd = { handle = Handle.None },
-                                onDragCancel = { handle = Handle.None },
-                                onDrag = { change, amount ->
-                                    if (!savingNow) {
+                                onDragEnd = { commitStroke() },
+                                onDragCancel = { currentStroke = emptyList() }, // a second finger landed: that was a zoom
+                            )
+                            EditTool.Layers -> {
+                                // 0 moves the text, 1 resizes it, 2 turns it.
+                                var grab = 0
+                                var target: Layer? = null
+                                var start = Offset.Zero
+                                var at = Offset.Zero
+                                detectDragGestures(
+                                    onDragStart = { point ->
+                                        val reach = 24.dp.toPx()
+                                        start = point
+                                        at = point
+                                        grab = 0
+                                        target = null
+                                        val chosen = latest.layers.firstOrNull { it.id == selected }
+                                        chosen?.note?.let { note ->
+                                            val (center, half) = boxOf(latest, note)
+                                            if ((point - knobAt(center, half, note.rotation, false)).getDistance() < reach) {
+                                                grab = 1
+                                                target = chosen
+                                            } else if ((point - knobAt(center, half, note.rotation, true)).getDistance() < reach) {
+                                                grab = 2
+                                                target = chosen
+                                            }
+                                        }
+                                        if (target == null) target = textAt(point, reach)
+                                        target?.let { selected = it.id }
+                                        gesturing = true
+                                    },
+                                    onDragEnd = { gesturing = false },
+                                    onDragCancel = { gesturing = false },
+                                    onDrag = { change, amount ->
                                         change.consume()
-                                        // A drag that starts away from the frame moves the zoomed picture.
-                                        if (handle == Handle.None) state.panBy(amount) else state.drag(handle, amount)
-                                    }
+                                        at += amount
+                                        val layer = target
+                                        val note = layer?.note
+                                        if (layer == null || note == null) {
+                                            state.panBy(amount)
+                                        } else {
+                                            // Everything is measured from where the drag began.
+                                            val b = state.bounds
+                                            val (center, _) = boxOf(latest, note)
+                                            when (grab) {
+                                                1 -> {
+                                                    val from = hypot(start.x - center.x, start.y - center.y).coerceAtLeast(1f)
+                                                    val size = note.size * hypot(at.x - center.x, at.y - center.y) / from
+                                                    updateNote(layer.id) { it.copy(size = size.coerceIn(TEXT_SHARE)) }
+                                                }
+                                                2 -> {
+                                                    val turn = atan2(at.y - center.y, at.x - center.x) -
+                                                        atan2(start.y - center.y, start.x - center.x)
+                                                    val angle = note.rotation + Math.toDegrees(turn.toDouble()).toFloat()
+                                                    updateNote(layer.id) { it.copy(rotation = snappedAngle(angle)) }
+                                                }
+                                                else -> if (b.width > 0f && b.height > 0f) {
+                                                    val (u, v) = mapToDisplay(note.x, note.y, latest.turns, latest.flip)
+                                                    val (x, y) = mapToSource(
+                                                        (u + (at.x - start.x) / b.width).coerceIn(0f, 1f),
+                                                        (v + (at.y - start.y) / b.height).coerceIn(0f, 1f),
+                                                        latest.turns,
+                                                        latest.flip,
+                                                    )
+                                                    updateNote(layer.id) { it.copy(x = x, y = y) }
+                                                }
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                            EditTool.Adjust -> detectDragGestures(
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    state.panBy(amount)
                                 },
                             )
                         }
-                        EditTool.Draw -> detectDragGestures(
-                            onDragStart = { start -> currentStroke = listOf(pointInSource(start)) },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                currentStroke = currentStroke + pointInSource(change.position)
-                            },
-                            onDragEnd = { commitStroke() },
-                            onDragCancel = { currentStroke = emptyList() }, // a second finger landed: that was a zoom
-                        )
-                        EditTool.Words -> detectDragGestures(
-                            onDragStart = { start -> selectedText = noteAt(start, 48.dp.toPx()) },
-                            onDrag = { change, amount ->
-                                change.consume()
-                                if (selectedText >= 0) moveNote(selectedText, amount) else state.panBy(amount)
-                            },
-                        )
-                        EditTool.Adjust -> detectDragGestures(
-                            onDrag = { change, amount ->
-                                change.consume()
-                                state.panBy(amount)
-                            },
-                        )
                     }
-                }
-                .pointerInput(state, tool) {
-                    detectTapGestures { offset ->
-                        if (tool == EditTool.Words) selectedText = noteAt(offset, 48.dp.toPx())
-                    }
-                }
-                // Two fingers zoom and move the picture in every tool. This is the inner handler, so it sees (and
-                // consumes) the touches first and a one-finger gesture above gives up once a second finger lands.
-                .pointerInput(state) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        do {
-                            val event = awaitPointerEvent()
-                            if (event.changes.count { it.pressed } >= 2) {
-                                state.zoomBy(event.calculateZoom(), event.calculatePan(), event.calculateCentroid(useCurrent = true))
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                    .pointerInput(state, tool) {
+                        detectTapGestures { offset ->
+                            when (tool) {
+                                EditTool.Layers -> textAt(offset, 24.dp.toPx())?.let { selected = it.id }
+                                EditTool.Draw, EditTool.Erase -> {
+                                    currentStroke = listOf(pointInSource(offset))
+                                    commitStroke()
+                                }
+                                else -> {}
                             }
-                        } while (event.changes.any { it.pressed })
+                        }
                     }
-                },
-        ) {
-            Image(
-                bitmap = shown,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                colorFilter = colorFilter,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = state.zoom
-                    scaleY = state.zoom
-                    translationX = state.panX
-                    translationY = state.panY
-                },
-            )
-            Canvas(Modifier.fillMaxSize()) {
-                val bnd = state.bounds
-                val withInk = if (currentStroke.isEmpty()) {
-                    recipe
-                } else {
-                    recipe.copy(strokes = recipe.strokes + InkStroke(brushColor, brushSize, currentStroke))
-                }
-                drawIntoCanvas { canvas ->
-                    drawAnnotations(
-                        canvas.nativeCanvas,
-                        withInk,
-                        { u, v -> PointF(bnd.left + u * bnd.width, bnd.top + v * bnd.height) },
-                        min(bnd.width, bnd.height),
-                    )
-                }
-                if (tool == EditTool.Words && selectedText in recipe.texts.indices) {
-                    val note = recipe.texts[selectedText]
-                    val (u, v) = mapToDisplay(note.x, note.y, recipe.turns, recipe.flip)
-                    drawCircle(
-                        Color.White,
-                        radius = 18.dp.toPx(),
-                        center = Offset(bnd.left + u * bnd.width, bnd.top + v * bnd.height),
-                        style = Stroke(2.dp.toPx()),
-                    )
-                }
-                if (tool == EditTool.Crop) {
-                    val f = state.frame
-                    val dim = Color.Black.copy(alpha = 0.6f)
-                    drawRect(dim, Offset(bnd.left, bnd.top), Size(bnd.width, (f.top - bnd.top).coerceAtLeast(0f)))
-                    drawRect(dim, Offset(bnd.left, f.bottom), Size(bnd.width, (bnd.bottom - f.bottom).coerceAtLeast(0f)))
-                    drawRect(dim, Offset(bnd.left, f.top), Size((f.left - bnd.left).coerceAtLeast(0f), f.height))
-                    drawRect(dim, Offset(f.right, f.top), Size((bnd.right - f.right).coerceAtLeast(0f), f.height))
-                    val thin = 1.dp.toPx()
-                    val guide = Color.White.copy(alpha = 0.4f)
-                    for (i in 1..2) {
-                        val x = f.left + f.width * i / 3f
-                        val y = f.top + f.height * i / 3f
-                        drawLine(guide, Offset(x, f.top), Offset(x, f.bottom), thin)
-                        drawLine(guide, Offset(f.left, y), Offset(f.right, y), thin)
+                    // Two fingers zoom and move the picture in every tool. This is the inner handler, so it sees (and
+                    // consumes) the touches first and a one-finger gesture above gives up once a second finger lands.
+                    .pointerInput(state) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                if (event.changes.count { it.pressed } >= 2) {
+                                    state.zoomBy(event.calculateZoom(), event.calculatePan(), event.calculateCentroid(useCurrent = true))
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    },
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val bnd = state.bounds
+                    if (bnd.width <= 0f || bnd.height <= 0f) return@Canvas
+                    if (comparing) {
+                        // The photo as it is in the file.
+                        val scale = min(size.width / preview.source.width, size.height / preview.source.height) * state.zoom
+                        val w = preview.source.width * scale
+                        val h = preview.source.height * scale
+                        val x = (size.width - w) / 2 + state.panX
+                        val y = (size.height - h) / 2 + state.panY
+                        drawIntoCanvas {
+                            it.nativeCanvas.drawBitmap(preview.source, null, RectF(x, y, x + w, y + h), Paint(Paint.FILTER_BITMAP_FLAG))
+                        }
+                        return@Canvas
                     }
-                    drawRect(Color.White, f.topLeft, f.size, style = Stroke(1.5.dp.toPx()))
-                    val len = 22.dp.toPx()
-                    val thick = 3.dp.toPx()
-                    fun bracket(corner: Offset, dx: Float, dy: Float) {
-                        drawLine(Color.White, corner, Offset(corner.x + dx * len, corner.y), thick)
-                        drawLine(Color.White, corner, Offset(corner.x, corner.y + dy * len), thick)
+                    val drawn = if (currentStroke.isEmpty()) recipe else stroked(recipe, currentStroke).first
+                    val toPx = { u: Float, v: Float -> PointF(bnd.left + u * bnd.width, bnd.top + v * bnd.height) }
+                    val unit = min(bnd.width, bnd.height)
+                    checkerboard(bnd)
+                    drawIntoCanvas { canvas ->
+                        val native = canvas.nativeCanvas
+                        val area = RectF(bnd.left, bnd.top, bnd.right, bnd.bottom)
+                        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+                        if (drawn.hasAdjustments) paint.colorFilter = ColorMatrixColorFilter(lookMatrix(drawn.look))
+                        val saved = native.saveLayer(area, null)
+                        native.drawBitmap(shown, null, area, paint)
+                        erasePhoto(native, drawn, toPx, unit)
+                        native.restoreToCount(saved)
+                        drawLayers(native, drawn, toPx, unit)
                     }
-                    bracket(Offset(f.left, f.top), 1f, 1f)
-                    bracket(Offset(f.right, f.top), -1f, 1f)
-                    bracket(Offset(f.left, f.bottom), 1f, -1f)
-                    bracket(Offset(f.right, f.bottom), -1f, -1f)
+                    if (tool == EditTool.Crop) cropFrame(bnd, state.frame)
+                    val note = if (tool == EditTool.Layers) recipe.layers.firstOrNull { it.id == selected }?.note else null
+                    if (note != null) {
+                        val (center, half) = boxOf(recipe, note)
+                        val corners = listOf(-1f to -1f, 1f to -1f, 1f to 1f, -1f to 1f).map { (sx, sy) ->
+                            val (x, y) = turned(half.width * sx, half.height * sy, note.rotation)
+                            Offset(center.x + x, center.y + y)
+                        }
+                        for (i in corners.indices) drawLine(Color.White, corners[i], corners[(i + 1) % 4], 1.dp.toPx())
+                    }
+                }
+                val note = if (tool == EditTool.Layers && !comparing) recipe.layers.firstOrNull { it.id == selected }?.note else null
+                if (note != null && state.viewW > 0f) {
+                    val (center, half) = boxOf(recipe, note)
+                    val radius = with(LocalDensity.current) { 14.dp.toPx() }
+                    Knob(knobAt(center, half, note.rotation, false), radius, R.drawable.ic_ws_resize)
+                    Knob(knobAt(center, half, note.rotation, true), radius, R.drawable.ic_ws_rotate)
                 }
             }
         }
 
         // ---- the options of the chosen tool ----
-        when (tool) {
-            EditTool.Crop -> {
-                Text(
-                    "${state.outputWidth()} × ${state.outputHeight()} px",
-                    Modifier.fillMaxWidth().padding(top = 8.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    // On a mirrored picture a clockwise turn is a step back in the stored count (a mirror reverses turning).
-                    TextButton(onClick = { applyOrientation(if (recipe.flip) recipe.turns + 1 else recipe.turns - 1, recipe.flip) }) { Text("Rotate left") }
-                    TextButton(onClick = { applyOrientation(if (recipe.flip) recipe.turns - 1 else recipe.turns + 1, recipe.flip) }) { Text("Rotate right") }
-                    TextButton(onClick = { applyOrientation(recipe.turns, !recipe.flip) }) { Text("Flip") }
-                }
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PRESETS.forEach { preset ->
-                        FilterChip(
-                            selected = selectedPreset == preset.label,
-                            onClick = {
-                                selectedPreset = preset.label
-                                state.applyAspect(if (preset.original) state.imgW.toFloat() / state.imgH else preset.ratio)
-                            },
-                            label = { Text(preset.label) },
-                        )
-                    }
-                }
-            }
-            EditTool.Adjust -> Column(Modifier.padding(horizontal = 16.dp)) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Filter.entries.forEach { filter ->
-                        FilterChip(
-                            selected = recipe.filter == filter.id,
-                            onClick = { latestOnRecipe(latest.copy(filter = filter.id)) },
-                            label = { Text(filter.label) },
-                        )
-                    }
-                }
-                LabeledSlider("Brightness", recipe.brightness, -1f..1f) { latestOnRecipe(latest.copy(brightness = it)) }
-                LabeledSlider("Contrast", recipe.contrast, 0.5f..1.5f) { latestOnRecipe(latest.copy(contrast = it)) }
-                LabeledSlider("Saturation", recipe.saturation, 0f..2f) { latestOnRecipe(latest.copy(saturation = it)) }
-                TextButton(
-                    onClick = { latestOnRecipe(latest.copy(brightness = 0f, contrast = 1f, saturation = 1f, filter = "")) },
-                    enabled = recipe.hasAdjustments,
-                ) { Text("Reset colors") }
-            }
-            EditTool.Draw -> Column {
-                ColorRow(brushColor) { brushColor = it }
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    NumberField("Brush", brushSize * 1000, 3f..40f, { brushSize = it / 1000 })
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    TextButton(
-                        onClick = { latestOnRecipe(latest.copy(strokes = latest.strokes.dropLast(1))) },
-                        enabled = recipe.strokes.isNotEmpty(),
-                    ) { Text("Undo") }
-                    TextButton(
-                        onClick = { latestOnRecipe(latest.copy(strokes = emptyList())) },
-                        enabled = recipe.strokes.isNotEmpty(),
-                    ) { Text("Clear drawing") }
-                }
-            }
-            EditTool.Words -> Column {
-                val selected = recipe.texts.getOrNull(selectedText)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    TextButton(onClick = { askText = true }) { Text("Add text") }
-                    TextButton(
-                        onClick = {
-                            val index = selectedText
-                            if (index in latest.texts.indices) {
-                                latestOnRecipe(latest.copy(texts = latest.texts.filterIndexed { i, _ -> i != index }))
-                            }
-                            selectedText = -1
+        // How long the photo's shorter side is on screen, for showing the brush at its real size.
+        val onScreenSide = state.bounds.let { min(it.width, it.height) }
+        key(tool) {
+            Column(
+                Modifier.fillMaxWidth().height(panelHeight).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            ) {
+                @Composable
+                fun layerList() {
+                    LayerRows(
+                        layers = recipe.layers,
+                        selected = selected,
+                        onSelect = { selected = it },
+                        onAddDrawing = {
+                            val id = latest.layers.nextId()
+                            latestOnRecipe(latest.copy(layers = latest.layers + Layer(id)))
+                            selected = id
+                            if (tool == EditTool.Layers) tool = EditTool.Draw
                         },
-                        enabled = selected != null,
-                    ) { Text("Delete") }
+                        onAddText = { adding = true },
+                        onReword = {
+                            selected = it
+                            rewording = it
+                        },
+                        onMove = { id, places -> latestOnRecipe(latest.copy(layers = latest.layers.moved(id, places))) },
+                        onDelete = { id -> latestOnRecipe(latest.copy(layers = latest.layers.filter { it.id != id })) },
+                        onDragging = { gesturing = it },
+                    )
                 }
-                Text(
-                    text = if (selected != null) "Drag the text to move it" else "Tap a text to select it, or add a new one",
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ColorRow(selected?.color ?: brushColor) { picked ->
-                    brushColor = picked
-                    updateSelectedNote { it.copy(color = picked) }
-                }
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    NumberField("Size", (selected?.size ?: textSize) * 100, 2f..20f, { percent ->
-                        val value = percent / 100
-                        textSize = value
-                        updateSelectedNote { it.copy(size = value) }
-                    }, unit = "%")
+                when (tool) {
+                    EditTool.Crop -> {
+                        Text(
+                            "${state.outputWidth()} × ${state.outputHeight()} px",
+                            Modifier.fillMaxWidth().padding(top = 8.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            // On a mirrored picture a clockwise turn is a step back in the stored count (a mirror reverses turning).
+                            IconButton(onClick = { applyOrientation(if (recipe.flip) recipe.turns + 1 else recipe.turns - 1, recipe.flip) }) {
+                                Icon(painterResource(R.drawable.ic_ws_rotate_left), contentDescription = "Rotate left")
+                            }
+                            IconButton(onClick = { applyOrientation(if (recipe.flip) recipe.turns - 1 else recipe.turns + 1, recipe.flip) }) {
+                                Icon(painterResource(R.drawable.ic_ws_rotate), contentDescription = "Rotate right")
+                            }
+                            IconButton(onClick = { applyOrientation(recipe.turns, !recipe.flip) }) {
+                                Icon(painterResource(R.drawable.ic_ws_mirror), contentDescription = "Flip")
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PRESETS.forEach { preset ->
+                                FilterChip(
+                                    selected = selectedPreset == preset.label,
+                                    onClick = {
+                                        selectedPreset = preset.label
+                                        state.applyAspect(if (preset.original) state.imgW.toFloat() / state.imgH else preset.ratio)
+                                        commitCrop()
+                                    },
+                                    label = { Text(preset.label) },
+                                )
+                            }
+                        }
+                    }
+                    EditTool.Adjust -> {
+                        val names = recipe.look.filters.joinToString(" → ") { it.label }.ifEmpty { "None" }
+                        TextButton(onClick = { pickingFilter = true }) { Text("Filters: $names") }
+                        SliderField("Brightness", recipe.brightness, -1f..1f, { latestOnRecipe(latest.copy(brightness = it)) })
+                        SliderField("Contrast", recipe.contrast, 0.5f..1.5f, { latestOnRecipe(latest.copy(contrast = it)) })
+                        SliderField("Saturation", recipe.saturation, 0f..2f, { latestOnRecipe(latest.copy(saturation = it)) })
+                        TextButton(
+                            onClick = { latestOnRecipe(latest.copy(brightness = 0f, contrast = 1f, saturation = 1f, filter = "")) },
+                            enabled = recipe.hasAdjustments,
+                        ) { Text("Reset colors") }
+                    }
+                    EditTool.Draw -> {
+                        ColorButton("Color", brushColor) { brushColor = it }
+                        SliderField("Size", brushSize, 0.003f..0.08f, { brushSize = it }, shownAs = 1000f)
+                        SliderField("Opacity", brushOpacity, 0.01f..1f, { brushOpacity = it })
+                        BrushDot(brushSize * onScreenSide, Color(brushColor).copy(alpha = brushOpacity), filled = true)
+                        layerList()
+                    }
+                    EditTool.Erase -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            EraseMode.entries.forEach { mode ->
+                                FilterChip(selected = eraseMode == mode, onClick = { eraseMode = mode }, label = { Text(mode.label) })
+                            }
+                        }
+                        SliderField("Size", eraserSize, 0.005f..0.2f, { eraserSize = it }, shownAs = 1000f)
+                        BrushDot(eraserSize * onScreenSide, MaterialTheme.colorScheme.onSurface, filled = false)
+                        layerList()
+                    }
+                    EditTool.Layers -> {
+                        layerList()
+                        val layer = recipe.layers.firstOrNull { it.id == selected }
+                        val note = layer?.note
+                        if (note != null) {
+                            fun change(edit: (TextNote) -> TextNote) = updateNote(layer.id, edit)
+                            fun face(edit: (TextFace) -> TextFace) = change { it.copy(face = edit(it.face)) }
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            SliderField("Size", note.size, TEXT_SHARE, { value -> change { it.copy(size = value) } })
+                            SliderField("Rotation", note.rotation, -180f..180f, { value -> change { it.copy(rotation = value) } }, shownAs = 1f)
+                            ColorButton("Text color", note.face.color) { color -> face { it.copy(color = color) } }
+                            SwitchRow("Outline", note.face.outline) { on -> face { it.copy(outline = on) } }
+                            if (note.face.outline) {
+                                ColorButton("Outline color", note.face.outlineColor) { color -> face { it.copy(outlineColor = color) } }
+                                SliderField("Thickness", note.face.outlineWidth, 0.01f..0.4f, { value -> face { it.copy(outlineWidth = value) } })
+                            }
+                            SwitchRow("Text box", note.face.box) { on -> face { it.copy(box = on) } }
+                            if (note.face.box) {
+                                ColorButton("Box color", note.face.boxColor) { color -> face { it.copy(boxColor = color) } }
+                                SliderField("Box size", note.face.boxPad, 0f..1.5f, { value -> face { it.copy(boxPad = value) } })
+                                SliderField("Box opacity", note.face.boxAlpha, 0f..1f, { value -> face { it.copy(boxAlpha = value) } })
+                            }
+                        }
+                    }
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            EditTool.entries.forEach { entry ->
-                FilterChip(selected = tool == entry, onClick = { tool = entry }, label = { Text(entry.label) })
-            }
-        }
+        ToolBar(
+            EditTool.entries.map { entry ->
+                Tool(entry.label, entry.icon, selected = tool == entry) {
+                    currentStroke = emptyList()
+                    tool = entry
+                }
+            },
+            onBack = null,
+        )
     }
 
-    if (askText) {
-        NamePromptDialog(
+    if (adding) {
+        WordsDialog(
             title = "Add text",
             initial = "",
-            confirmLabel = "Add",
             onConfirm = { text ->
-                askText = false
+                adding = false
                 val b = state.bounds
                 // The middle of what is on screen, kept inside the photo.
                 val centerX = ((state.viewW / 2f - b.left) / b.width.coerceAtLeast(1f)).coerceIn(0.1f, 0.9f)
                 val centerY = ((state.viewH / 2f - b.top) / b.height.coerceAtLeast(1f)).coerceIn(0.1f, 0.9f)
-                val (sx, sy) = mapToSource(centerX, centerY, latest.turns, latest.flip)
-                latestOnRecipe(latest.copy(texts = latest.texts + TextNote(text.trim(), sx, sy, brushColor, textSize)))
-                selectedText = latest.texts.size
+                val (x, y) = mapToSource(centerX, centerY, latest.turns, latest.flip)
+                val id = latest.layers.nextId()
+                latestOnRecipe(latest.copy(layers = latest.layers + Layer(id, note = TextNote(text, x, y, 0.07f))))
+                selected = id
+                tool = EditTool.Layers
             },
-            onDismiss = { askText = false },
+            onDismiss = { adding = false },
         )
     }
-    if (confirmDiscard) {
-        AlertDialog(
-            onDismissRequest = { confirmDiscard = false },
-            title = { Text("Discard this edit?") },
-            text = { Text("The photo itself isn't changed. This project and its edits are deleted.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDiscard = false
-                    onDiscard()
-                }) { Text("Discard") }
+    rewording?.let { id ->
+        WordsDialog(
+            title = "Edit text",
+            initial = recipe.layers.firstOrNull { it.id == id }?.note?.text.orEmpty(),
+            onConfirm = { text ->
+                rewording = null
+                updateNote(id) { it.copy(text = text) }
             },
-            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } },
+            onDismiss = { rewording = null },
+        )
+    }
+    if (pickingFilter) {
+        val sample = remember(shown) {
+            val scale = min(1f, 720f / max(shown.width, shown.height))
+            Bitmap.createScaledBitmap(
+                shown,
+                (shown.width * scale).roundToInt().coerceAtLeast(1),
+                (shown.height * scale).roundToInt().coerceAtLeast(1),
+                true,
+            ).asImageBitmap()
+        }
+        FilterDialog(
+            sample,
+            recipe.look,
+            onApply = {
+                pickingFilter = false
+                latestOnRecipe(latest.copy(filter = it.filter))
+            },
+            onDismiss = { pickingFilter = false },
         )
     }
     if (askHowToSave) {
@@ -830,27 +1033,167 @@ private fun EditorBody(
     }
 }
 
+/** The crop rectangle over the picture: what is outside is dimmed, with guides and corner brackets. */
+private fun DrawScope.cropFrame(bnd: Rect, f: Rect) {
+    val dim = Color.Black.copy(alpha = 0.6f)
+    drawRect(dim, Offset(bnd.left, bnd.top), Size(bnd.width, (f.top - bnd.top).coerceAtLeast(0f)))
+    drawRect(dim, Offset(bnd.left, f.bottom), Size(bnd.width, (bnd.bottom - f.bottom).coerceAtLeast(0f)))
+    drawRect(dim, Offset(bnd.left, f.top), Size((f.left - bnd.left).coerceAtLeast(0f), f.height))
+    drawRect(dim, Offset(f.right, f.top), Size((bnd.right - f.right).coerceAtLeast(0f), f.height))
+    val thin = 1.dp.toPx()
+    val guide = Color.White.copy(alpha = 0.4f)
+    for (i in 1..2) {
+        val x = f.left + f.width * i / 3f
+        val y = f.top + f.height * i / 3f
+        drawLine(guide, Offset(x, f.top), Offset(x, f.bottom), thin)
+        drawLine(guide, Offset(f.left, y), Offset(f.right, y), thin)
+    }
+    drawRect(Color.White, f.topLeft, f.size, style = Stroke(1.5.dp.toPx()))
+    val len = 22.dp.toPx()
+    val thick = 3.dp.toPx()
+    fun bracket(corner: Offset, dx: Float, dy: Float) {
+        drawLine(Color.White, corner, Offset(corner.x + dx * len, corner.y), thick)
+        drawLine(Color.White, corner, Offset(corner.x, corner.y + dy * len), thick)
+    }
+    bracket(Offset(f.left, f.top), 1f, 1f)
+    bracket(Offset(f.right, f.top), -1f, 1f)
+    bracket(Offset(f.left, f.bottom), 1f, -1f)
+    bracket(Offset(f.right, f.bottom), -1f, -1f)
+}
+
+/** What shows through where the photo was erased. */
+private fun DrawScope.checkerboard(area: Rect) {
+    val side = 12.dp.toPx()
+    drawRect(Color(0xFF2B2B2B), area.topLeft, area.size)
+    val left = max(area.left, 0f)
+    val top = max(area.top, 0f)
+    var row = 0
+    var y = top
+    while (y < min(area.bottom, size.height)) {
+        var x = left + if (row % 2 == 0) 0f else side
+        while (x < min(area.right, size.width)) {
+            drawRect(Color(0xFF3D3D3D), Offset(x, y), Size(min(side, area.right - x), min(side, area.bottom - y)))
+            x += 2 * side
+        }
+        y += side
+        row++
+    }
+}
+
+/** The brush as big as it draws at the moment. */
 @Composable
-private fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.width(88.dp), style = MaterialTheme.typography.bodySmall)
-        Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange, valueRange = range, modifier = Modifier.weight(1f))
+private fun BrushDot(diameter: Float, color: Color, filled: Boolean) {
+    val size = with(LocalDensity.current) { diameter.coerceAtLeast(2f).toDp() }
+    Box(Modifier.fillMaxWidth().height(min(size.value + 16f, 120f).coerceAtLeast(40f).dp).clipToBounds(), Alignment.Center) {
+        val dot = Modifier.requiredSize(size)
+        Box(if (filled) dot.background(color, CircleShape) else dot.border(1.5.dp, color, CircleShape))
     }
 }
 
 @Composable
-private fun ColorRow(selected: Int, onPick: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        PALETTE.forEach { color ->
-            val isSelected = color == selected
-            Box(
-                Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(Color(color))
-                    .border(if (isSelected) 3.dp else 1.dp, if (isSelected) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
-                    .clickable { onPick(color) },
-            )
+private fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = on, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun WordsDialog(title: String, initial: String, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { OutlinedTextField(value = text, onValueChange = { text = it.take(300) }, maxLines = 5) },
+        confirmButton = { TextButton(onClick = { onConfirm(text.trim()) }, enabled = text.isNotBlank()) { Text("OK") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/**
+ * The layers, the top one first, over the photo at the bottom. The buttons that add one stay above them all. Drag a
+ * row by its handle to move it up or down; tap the words of a text to change them.
+ */
+@Composable
+private fun LayerRows(
+    layers: List<Layer>,
+    selected: Long,
+    onSelect: (Long) -> Unit,
+    onAddDrawing: () -> Unit,
+    onAddText: () -> Unit,
+    onReword: (Long) -> Unit,
+    onMove: (Long, Int) -> Unit,
+    onDelete: (Long) -> Unit,
+    onDragging: (Boolean) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onAddDrawing) { Text("+ Add layer") }
+            TextButton(onClick = onAddText) { Text("+ Add text") }
+        }
+        layers.asReversed().forEach { layer ->
+            key(layer.id) {
+                val move by rememberUpdatedState(onMove)
+                val dragging by rememberUpdatedState(onDragging)
+                val shape = RoundedCornerShape(8.dp)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(shape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .border(2.dp, if (layer.id == selected) MaterialTheme.colorScheme.primary else Color.Transparent, shape)
+                        .clickable { onSelect(layer.id) }
+                        .padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(painterResource(if (layer.isText) R.drawable.ic_ws_text else R.drawable.ic_ws_brush), contentDescription = null)
+                    Box(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        val note = layer.note
+                        Text(
+                            note?.text?.replace('\n', ' ') ?: "Drawing ${layer.id}",
+                            if (note != null) Modifier.clickable { onReword(layer.id) } else Modifier,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = { onDelete(layer.id) }) {
+                        Icon(painterResource(CoreR.drawable.ic_s_delete), contentDescription = "Delete layer")
+                    }
+                    Box(
+                        Modifier.size(48.dp).pointerInput(layer.id) {
+                            val step = 52.dp.toPx()
+                            var travelled = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    travelled = 0f
+                                    dragging(true)
+                                },
+                                onDragEnd = { dragging(false) },
+                                onDragCancel = { dragging(false) },
+                            ) { change, amount ->
+                                change.consume()
+                                travelled += amount
+                                if (abs(travelled) >= step) {
+                                    // Up on screen is towards the top of the stack.
+                                    move(layer.id, if (travelled < 0) 1 else -1)
+                                    travelled = 0f
+                                }
+                            }
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(painterResource(R.drawable.ic_ws_drag), contentDescription = "Drag to move")
+                    }
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().height(48.dp).padding(start = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_ws_photo), contentDescription = null)
+            Text("Photo (always at the bottom)", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
         }
     }
 }

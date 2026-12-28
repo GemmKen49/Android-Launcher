@@ -91,7 +91,7 @@ private fun hasSound(path: String): Boolean {
 /** Which buttons the bar at the bottom shows when no sound is selected. */
 private enum class Menu { Root, Edit, Audio, Ratio }
 
-private enum class Panel { Filters, Adjust }
+private enum class Panel { Adjust }
 
 /** An end of a timeline item being dragged, [px] pixels from where it was. */
 private data class Trim(val kind: TrimKind, val id: Long, val atStart: Boolean, val px: Float)
@@ -1117,11 +1117,7 @@ internal fun EditorPage(
         if (!fullscreen && open != null) {
             ItemPanel(editingWhich, open, { editing = it }, { editing = null }, { applyEdit() }, pickingColor, { pickingColor = it })
         } else if (!fullscreen && panel != null && panelTarget != null) {
-            if (panel == Panel.Filters) {
-                FilterPanel(panelTarget, draft, { draft = it }, { panel = null }, { applyLook(true) }, { applyLook(false) })
-            } else {
-                AdjustPanel(draft, { draft = it }, { panel = null }, { applyLook(true) }, { applyLook(false) })
-            }
+            AdjustPanel(panelTarget, draft, { draft = it }, { panel = null }, { applyLook(true) }, { applyLook(false) })
         } else if (!fullscreen) {
             if (choosingCover) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1251,7 +1247,6 @@ internal fun EditorPage(
                             selectedClipId = clip?.id
                         },
                         Tool("Green screen", R.drawable.ic_ws_overlay, filmed) { clip?.let { edit(it, ItemEdit.Green) } },
-                        Tool("Filters", R.drawable.ic_ws_filter, filmed) { openPanel(Panel.Filters) },
                         Tool("Adjust", R.drawable.ic_ws_adjust, filmed) { openPanel(Panel.Adjust) },
                         Tool("Crop", R.drawable.ic_ws_crop, filmed) {
                             pause()

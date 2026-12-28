@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.gallery
 
+import com.avesdrop.suite.core.media.animationKind
 import android.util.LruCache
 import android.util.Size
 import java.util.concurrent.ConcurrentHashMap

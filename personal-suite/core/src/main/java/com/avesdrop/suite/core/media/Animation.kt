@@ -1,4 +1,4 @@
-package com.avesdrop.suite.feature.gallery
+package com.avesdrop.suite.core.media
 
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -9,7 +9,7 @@ import java.util.zip.CRC32
 // Animated GIF, APNG and WebP, frame by frame. Plain Kotlin, without anything from Android.
 
 /** The pixels of a still PNG or WebP picture given as a whole file, as ARGB with its width; null when it can't be read. */
-internal typealias StillDecoder = (ByteArray) -> Pair<IntArray, Int>?
+typealias StillDecoder = (ByteArray) -> Pair<IntArray, Int>?
 
 /** What a frame leaves behind for the next one. */
 private const val KEEP = 0
@@ -30,7 +30,7 @@ private class Frame(
 /** Very short delays are written by programs that expect them to be slowed down; browsers do the same. */
 private fun delay(ms: Int): Int = if (ms < 20) 100 else ms
 
-internal class Animation private constructor(
+class Animation private constructor(
     val kind: String,
     val width: Int,
     val height: Int,
@@ -457,7 +457,7 @@ internal class Animation private constructor(
  * What kind of animation [file] holds ("GIF", "APNG" or "WEBP"), or null for a still picture. Reads only as far as it
  * needs to, for the labels in the grid. Blocking.
  */
-internal fun animationKind(file: File): String? = runCatching {
+fun animationKind(file: File): String? = runCatching {
     RandomAccessFile(file, "r").use { input ->
         val head = ByteArray(21)
         val read = input.read(head)

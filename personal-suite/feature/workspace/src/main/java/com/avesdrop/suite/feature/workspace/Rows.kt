@@ -243,11 +243,11 @@ internal fun sourcePoint(
  * Whether the bottom row can be exported as one plain sequence: videos and pictures back to back for the whole length,
  * each where it normally sits and solid all over. Anything else is drawn frame by frame onto black.
  */
-internal fun List<Clip>.hasPlainBase(): Boolean {
+internal fun List<Clip>.hasPlainBase(moves: (Clip) -> Boolean = { false }): Boolean {
     var end = 0L
     filter { it.row == 0 }.sortedBy { it.atMs }.forEach {
         if (it.kind != ClipKind.Video && it.kind != ClipKind.Image) return false
-        if (abs(it.atMs - end) > 1 || !it.isUnmoved || it.keys.isNotEmpty()) return false
+        if (abs(it.atMs - end) > 1 || !it.isUnmoved || it.keys.isNotEmpty() || moves(it)) return false
         end = it.endAtMs
     }
     return end > 0 && end >= totalMs()

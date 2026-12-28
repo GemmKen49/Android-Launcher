@@ -4,19 +4,17 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RectF
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** A freehand line. Points are in the upright photo (0..1 each way); [width] is a fraction of the photo's shorter side. */
-internal data class InkStroke(val color: Int, val width: Float, val points: List<Pair<Float, Float>>)
-
-/** A piece of text centered at (x, y) of the upright photo; [size] is a fraction of the photo's shorter side. */
-internal data class TextNote(val text: String, val x: Float, val y: Float, val color: Int, val size: Float)
-
 /**
  * Everything the Editor does to one photo, as settings rather than pixels, so an edit can be saved while you do
- * something else and picked up again. Order of work: rotate and flip, color, ink and text, then crop.
- * [crop] is in the rotated/flipped picture.
+ * something else and picked up again. Order of work: color, erasing and the layers, then rotate and flip, then crop.
+ * [crop] is in the rotated/flipped picture. [erased] is what was rubbed out of the photo itself and [layers] lie over
+ * it, the first at the bottom.
  */
 internal data class EditRecipe(
     val path: String,
@@ -26,13 +24,13 @@ internal data class EditRecipe(
     val brightness: Float = 0f, // -1..1
     val contrast: Float = 1f, // 0.5..1.5
     val saturation: Float = 1f, // 0..2
-    val filter: String = "", // see Filter
-    val strokes: List<InkStroke> = emptyList(),
-    val texts: List<TextNote> = emptyList(),
+    val filter: String = "", // see Look
+    val erased: List<InkStroke> = emptyList(),
+    val layers: List<Layer> = emptyList(),
 ) {
     val look: Look get() = Look(filter, brightness, contrast, saturation)
     val hasAdjustments: Boolean get() = !look.isPlain
-    val hasAnnotations: Boolean get() = strokes.isNotEmpty() || texts.isNotEmpty()
+    val hasAnnotations: Boolean get() = erased.isNotEmpty() || layers.isNotEmpty()
 
     /** True once something was changed, so replacing this edit by another one should ask first. */
     val isChanged: Boolean
@@ -49,22 +47,62 @@ private fun floats(vararg values: Float): JSONArray {
     return array
 }
 
-internal fun EditRecipe.toJson(): String {
-    val strokeArray = JSONArray()
+private fun strokesJson(strokes: List<InkStroke>): JSONArray {
+    val array = JSONArray()
     for (stroke in strokes) {
         val flat = JSONArray()
         for ((x, y) in stroke.points) {
             flat.put(x.toDouble())
             flat.put(y.toDouble())
         }
-        strokeArray.put(JSONObject().put("c", stroke.color).put("w", stroke.width.toDouble()).put("p", flat))
+        array.put(JSONObject().put("c", stroke.color).put("w", stroke.width.toDouble()).put("e", stroke.erase).put("p", flat))
     }
-    val textArray = JSONArray()
-    for (note in texts) {
-        textArray.put(
-            JSONObject().put("t", note.text).put("x", note.x.toDouble()).put("y", note.y.toDouble())
-                .put("c", note.color).put("s", note.size.toDouble()),
-        )
+    return array
+}
+
+private fun strokesOf(array: JSONArray?): List<InkStroke> = List(array?.length() ?: 0) { i ->
+    val s = requireNotNull(array).getJSONObject(i)
+    val flat = s.getJSONArray("p")
+    val points = List(flat.length() / 2) { k -> Pair(flat.getDouble(2 * k).toFloat(), flat.getDouble(2 * k + 1).toFloat()) }
+    InkStroke(s.getInt("c"), s.getDouble("w").toFloat(), points, s.optBoolean("e"))
+}
+
+private fun noteJson(note: TextNote): JSONObject {
+    val face = note.face
+    return JSONObject()
+        .put("t", note.text).put("x", note.x.toDouble()).put("y", note.y.toDouble()).put("s", note.size.toDouble())
+        .put("r", note.rotation.toDouble()).put("c", face.color)
+        .put("o", face.outline).put("oc", face.outlineColor).put("ow", face.outlineWidth.toDouble())
+        .put("b", face.box).put("bc", face.boxColor).put("bp", face.boxPad.toDouble()).put("ba", face.boxAlpha.toDouble())
+}
+
+private fun noteOf(o: JSONObject): TextNote {
+    val d = TextFace()
+    return TextNote(
+        text = o.getString("t"),
+        x = o.getDouble("x").toFloat(),
+        y = o.getDouble("y").toFloat(),
+        size = o.getDouble("s").toFloat(),
+        rotation = o.optDouble("r", 0.0).toFloat(),
+        face = TextFace(
+            color = o.getInt("c"),
+            outline = o.optBoolean("o", d.outline),
+            outlineColor = o.optInt("oc", d.outlineColor),
+            outlineWidth = o.optDouble("ow", d.outlineWidth.toDouble()).toFloat(),
+            box = o.optBoolean("b", d.box),
+            boxColor = o.optInt("bc", d.boxColor),
+            boxPad = o.optDouble("bp", d.boxPad.toDouble()).toFloat(),
+            boxAlpha = o.optDouble("ba", d.boxAlpha.toDouble()).toFloat(),
+        ),
+    )
+}
+
+internal fun EditRecipe.toJson(): String {
+    val layerArray = JSONArray()
+    for (layer in layers) {
+        val o = JSONObject().put("id", layer.id).put("strokes", strokesJson(layer.strokes))
+        layer.note?.let { o.put("note", noteJson(it)) }
+        layerArray.put(o)
     }
     return JSONObject()
         .put("path", path)
@@ -75,32 +113,34 @@ internal fun EditRecipe.toJson(): String {
         .put("contrast", contrast.toDouble())
         .put("saturation", saturation.toDouble())
         .put("filter", filter)
-        .put("strokes", strokeArray)
-        .put("texts", textArray)
+        .put("erased", strokesJson(erased))
+        .put("layers", layerArray)
         .toString()
+}
+
+/** Edits saved before there were layers: the lines become one drawing, and each text a layer of its own. */
+private fun oldLayers(o: JSONObject): List<Layer> {
+    val layers = ArrayList<Layer>()
+    val strokes = strokesOf(o.optJSONArray("strokes"))
+    if (strokes.isNotEmpty()) layers.add(Layer(1L, strokes))
+    val texts = o.optJSONArray("texts")
+    for (i in 0 until (texts?.length() ?: 0)) {
+        layers.add(Layer(layers.nextId(), note = noteOf(requireNotNull(texts).getJSONObject(i))))
+    }
+    return layers
 }
 
 internal fun decodeRecipe(json: String): EditRecipe {
     val o = JSONObject(json)
     val crop = o.getJSONArray("crop")
-    val strokes = ArrayList<InkStroke>()
-    val strokeArray = o.getJSONArray("strokes")
-    for (i in 0 until strokeArray.length()) {
-        val s = strokeArray.getJSONObject(i)
-        val flat = s.getJSONArray("p")
-        val points = ArrayList<Pair<Float, Float>>()
-        var k = 0
-        while (k + 1 < flat.length()) {
-            points.add(Pair(flat.getDouble(k).toFloat(), flat.getDouble(k + 1).toFloat()))
-            k += 2
+    val array = o.optJSONArray("layers")
+    val layers = if (array == null) {
+        oldLayers(o)
+    } else {
+        List(array.length()) { i ->
+            val layer = array.getJSONObject(i)
+            Layer(layer.getLong("id"), strokesOf(layer.optJSONArray("strokes")), layer.optJSONObject("note")?.let { noteOf(it) })
         }
-        strokes.add(InkStroke(s.getInt("c"), s.getDouble("w").toFloat(), points))
-    }
-    val texts = ArrayList<TextNote>()
-    val textArray = o.getJSONArray("texts")
-    for (i in 0 until textArray.length()) {
-        val t = textArray.getJSONObject(i)
-        texts.add(TextNote(t.getString("t"), t.getDouble("x").toFloat(), t.getDouble("y").toFloat(), t.getInt("c"), t.getDouble("s").toFloat()))
     }
     return EditRecipe(
         path = o.getString("path"),
@@ -113,8 +153,8 @@ internal fun decodeRecipe(json: String): EditRecipe {
         contrast = o.getDouble("contrast").toFloat(),
         saturation = o.getDouble("saturation").toFloat(),
         filter = o.optString("filter"),
-        strokes = strokes,
-        texts = texts,
+        erased = strokesOf(o.optJSONArray("erased")),
+        layers = layers,
     )
 }
 
@@ -159,51 +199,117 @@ internal fun mapToSource(u: Float, v: Float, turns: Int, flip: Boolean): Pair<Fl
     }
 }
 
-/**
- * Draws the ink and the text of [recipe]. [toPx] turns a point of the shown picture (0..1 each way) into canvas
- * pixels, and [unit] is the length in pixels of the picture's shorter side, which sizes lines and text.
- */
-internal fun drawAnnotations(canvas: Canvas, recipe: EditRecipe, toPx: (Float, Float) -> PointF, unit: Float) {
-    val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    for (stroke in recipe.strokes) {
-        if (stroke.points.isEmpty()) continue
-        line.color = stroke.color
-        line.strokeWidth = (stroke.width * unit).coerceAtLeast(1f)
+// Text is measured at a fixed size and scaled, so that it keeps its shape at any size on screen or in the file.
+private const val MEASURE = 100f
+private const val LINE = 1.2f
+
+/** Width and height of the box around a text, with its margin, in units of its size. */
+internal fun textExtent(note: TextNote): Pair<Float, Float> {
+    val paint = textPaint().apply { textSize = MEASURE }
+    val lines = note.text.split('\n')
+    val pad = if (note.face.box) note.face.boxPad else 0.1f
+    val width = lines.maxOf { paint.measureText(it) } / MEASURE
+    return Pair(width + 2 * pad, lines.size * LINE + 2 * pad)
+}
+
+private fun textPaint() = Paint(Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+    textAlign = Paint.Align.CENTER
+}
+
+private fun linePaint() = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeCap = Paint.Cap.ROUND
+    strokeJoin = Paint.Join.ROUND
+}
+
+/** Draws one path, or takes it out of what is already there. */
+private fun drawStroke(canvas: Canvas, stroke: InkStroke, points: List<PointF>, width: Float, paint: Paint) {
+    if (points.isEmpty()) return
+    paint.xfermode = if (stroke.erase) PorterDuffXfermode(PorterDuff.Mode.DST_OUT) else null
+    paint.color = if (stroke.erase) 0xFF000000.toInt() else stroke.color
+    paint.strokeWidth = width
+    val path = Path()
+    path.moveTo(points[0].x, points[0].y)
+    // A single touch is a dot.
+    if (points.size == 1) path.lineTo(points[0].x + 0.01f, points[0].y)
+    for (i in 1 until points.size) path.lineTo(points[i].x, points[i].y)
+    canvas.drawPath(path, paint)
+}
+
+/** Draws strokes kept in photo points. */
+private fun drawStrokes(canvas: Canvas, strokes: List<InkStroke>, recipe: EditRecipe, toPx: (Float, Float) -> PointF, unit: Float) {
+    val paint = linePaint()
+    for (stroke in strokes) {
         val points = stroke.points.map { (x, y) ->
             val (u, v) = mapToDisplay(x, y, recipe.turns, recipe.flip)
             toPx(u, v)
         }
-        if (points.size == 1) {
-            canvas.drawPoint(points[0].x, points[0].y, line)
-        } else {
-            val path = Path()
-            path.moveTo(points[0].x, points[0].y)
-            for (i in 1 until points.size) path.lineTo(points[i].x, points[i].y)
-            canvas.drawPath(path, line)
-        }
+        drawStroke(canvas, stroke, points, (stroke.width * unit).coerceAtLeast(1f), paint)
     }
+}
 
-    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
+private fun drawNote(canvas: Canvas, note: TextNote, erased: List<InkStroke>) {
+    // The canvas is at the text's center, turned with it; one unit is the text size.
+    val face = note.face
+    val lines = note.text.split('\n')
+    if (face.box) {
+        val (w, h) = textExtent(note)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = face.boxColor
+            alpha = (face.boxAlpha * 255).toInt().coerceIn(0, 255)
+        }
+        canvas.drawRoundRect(RectF(-w / 2, -h / 2, w / 2, h / 2), face.boxPad, face.boxPad, paint)
+    }
+    canvas.save()
+    canvas.scale(1f / MEASURE, 1f / MEASURE)
+    val fill = textPaint().apply {
+        textSize = MEASURE
+        color = face.color
+    }
+    val outline = textPaint().apply {
+        textSize = MEASURE
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
-        color = 0xAA000000.toInt()
+        strokeWidth = face.outlineWidth * MEASURE
+        color = face.outlineColor
     }
-    for (note in recipe.texts) {
-        val size = note.size * unit
-        fill.textSize = size
-        outline.textSize = size
-        outline.strokeWidth = size * 0.12f
-        val (u, v) = mapToDisplay(note.x, note.y, recipe.turns, recipe.flip)
-        val at = toPx(u, v)
-        val baseline = at.y + size * 0.35f
-        canvas.drawText(note.text, at.x, baseline, outline)
-        fill.color = note.color
-        canvas.drawText(note.text, at.x, baseline, fill)
+    lines.forEachIndexed { index, line ->
+        val baseline = (index - (lines.size - 1) / 2f) * LINE * MEASURE + 0.35f * MEASURE
+        if (face.outline && face.outlineWidth > 0f) canvas.drawText(line, 0f, baseline, outline)
+        canvas.drawText(line, 0f, baseline, fill)
     }
+    canvas.restore()
+    val paint = linePaint()
+    for (stroke in erased) drawStroke(canvas, stroke, stroke.points.map { PointF(it.first, it.second) }, stroke.width, paint)
+}
+
+/**
+ * Draws the layers of [recipe], bottom first. [toPx] turns a point of the shown picture (0..1 each way) into canvas
+ * pixels, and [unit] is the length in pixels of the picture's shorter side, which sizes lines and text.
+ */
+internal fun drawLayers(canvas: Canvas, recipe: EditRecipe, toPx: (Float, Float) -> PointF, unit: Float) {
+    val from = toPx(0f, 0f)
+    val to = toPx(1f, 1f)
+    val area = RectF(from.x, from.y, to.x, to.y)
+    for (layer in recipe.layers) {
+        // Each layer on a sheet of its own, so that its eraser takes nothing from what lies below.
+        val saved = canvas.saveLayer(area, null)
+        val note = layer.note
+        if (note == null) {
+            drawStrokes(canvas, layer.strokes, recipe, toPx, unit)
+        } else {
+            val (u, v) = mapToDisplay(note.x, note.y, recipe.turns, recipe.flip)
+            val at = toPx(u, v)
+            canvas.translate(at.x, at.y)
+            canvas.rotate(note.rotation)
+            canvas.scale(note.size * unit, note.size * unit)
+            drawNote(canvas, note, layer.strokes)
+        }
+        canvas.restoreToCount(saved)
+    }
+}
+
+/** Takes what was erased from the photo out of it. The canvas must be a sheet that can be see-through. */
+internal fun erasePhoto(canvas: Canvas, recipe: EditRecipe, toPx: (Float, Float) -> PointF, unit: Float) {
+    drawStrokes(canvas, recipe.erased, recipe, toPx, unit)
 }

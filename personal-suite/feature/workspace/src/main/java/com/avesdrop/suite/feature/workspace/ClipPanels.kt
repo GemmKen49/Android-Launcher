@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.workspace
 
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -39,68 +40,33 @@ private fun PanelHeader(title: String, onCancel: () -> Unit, onAll: () -> Unit, 
     }
 }
 
+/** The color changes of a clip: its filters, picked from previews, and the adjustments. */
 @Composable
-internal fun FilterPanel(clip: Clip, look: Look, onChange: (Look) -> Unit, onCancel: () -> Unit, onAll: () -> Unit, onDone: () -> Unit) {
-    val sample = rememberPicture(clip.path, if (clip.kind == ClipKind.Image) 0L else clip.startMs, 240)
-    Column(Modifier.fillMaxWidth()) {
-        PanelHeader("Filters", onCancel, onAll, onDone)
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Filter.entries.forEach { filter ->
-                val chosen = look.filter == filter.id
-                Column(
-                    Modifier.width(68.dp).clickable { onChange(look.copy(filter = filter.id)) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        Modifier
-                            .size(64.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .border(2.dp, if (chosen) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp)),
-                    ) {
-                        if (sample != null) {
-                            Image(
-                                sample,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                colorFilter = colorFilterFor(look.copy(filter = filter.id)),
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
-                    Text(
-                        filter.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun AdjustPanel(look: Look, onChange: (Look) -> Unit, onCancel: () -> Unit, onAll: () -> Unit, onDone: () -> Unit) {
+internal fun AdjustPanel(clip: Clip, look: Look, onChange: (Look) -> Unit, onCancel: () -> Unit, onAll: () -> Unit, onDone: () -> Unit) {
+    val sample = rememberPicture(clip.path, if (clip.kind == ClipKind.Image) 0L else clip.startMs, 720)
+    var picking by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         PanelHeader("Adjust", onCancel, onAll, onDone)
-        Column(Modifier.padding(horizontal = 16.dp)) {
-            AdjustSlider("Brightness", look.brightness, -0.6f..0.6f) { onChange(look.copy(brightness = it)) }
-            AdjustSlider("Contrast", look.contrast, 0.5f..1.5f) { onChange(look.copy(contrast = it)) }
-            AdjustSlider("Saturation", look.saturation, 0f..2f) { onChange(look.copy(saturation = it)) }
-            AdjustSlider("Warmth", look.warmth, -1f..1f) { onChange(look.copy(warmth = it)) }
+        Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            val names = look.filters.joinToString(" → ") { it.label }.ifEmpty { "None" }
+            TextButton(onClick = { picking = true }) { Text("Filters: $names") }
+            SliderField("Brightness", look.brightness, -0.6f..0.6f, { onChange(look.copy(brightness = it)) })
+            SliderField("Contrast", look.contrast, 0.5f..1.5f, { onChange(look.copy(contrast = it)) })
+            SliderField("Saturation", look.saturation, 0f..2f, { onChange(look.copy(saturation = it)) })
+            SliderField("Warmth", look.warmth, -1f..1f, { onChange(look.copy(warmth = it)) })
             TextButton(onClick = { onChange(Look(filter = look.filter)) }) { Text("Reset") }
         }
     }
-}
-
-@Composable
-private fun AdjustSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
-    Row(Modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.width(88.dp), style = MaterialTheme.typography.bodySmall)
-        Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange, valueRange = range, modifier = Modifier.weight(1f))
+    if (picking) {
+        FilterDialog(
+            sample,
+            look,
+            onApply = {
+                picking = false
+                onChange(it)
+            },
+            onDismiss = { picking = false },
+        )
     }
 }
 

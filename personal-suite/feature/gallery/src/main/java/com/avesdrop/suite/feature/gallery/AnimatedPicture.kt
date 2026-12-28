@@ -1,5 +1,7 @@
 package com.avesdrop.suite.feature.gallery
 
+import com.avesdrop.suite.core.media.Animation
+import com.avesdrop.suite.core.media.animationKind
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
