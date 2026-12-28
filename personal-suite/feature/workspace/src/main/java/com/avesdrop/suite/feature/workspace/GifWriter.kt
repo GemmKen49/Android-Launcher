@@ -5,8 +5,19 @@ import java.io.OutputStream
 
 // Writes an animated GIF. Plain Kotlin, without anything from Android.
 
-/** Writes pictures of [width] x [height] into [out] one after another, each with 256 colors of its own. */
-internal class GifWriter(private val out: OutputStream, private val width: Int, private val height: Int) : Closeable {
+/** The color table entry kept for see-through pixels. */
+private const val CLEAR_INDEX = 255
+
+/**
+ * Writes pictures of [width] x [height] into [out] one after another, each with 256 colors of its own. With
+ * [seeThrough], pixels that are less than half solid stay see-through.
+ */
+internal class GifWriter(
+    private val out: OutputStream,
+    private val width: Int,
+    private val height: Int,
+    private val seeThrough: Boolean = false,
+) : Closeable {
     init {
         out.write("GIF89a".toByteArray())
         word(width)
@@ -27,9 +38,10 @@ internal class GifWriter(private val out: OutputStream, private val width: Int, 
     fun add(pixels: IntArray, delay: Int) {
         val palette = IntArray(256)
         val indexes = reduce(pixels, palette)
-        out.write(byteArrayOf(0x21, 0xF9.toByte(), 4, 0))
+        // See-through pictures are cleared away before the next one, or the old one would show through.
+        out.write(byteArrayOf(0x21, 0xF9.toByte(), 4, (if (seeThrough) 0x09 else 0).toByte()))
         word(delay)
-        out.write(byteArrayOf(0, 0))
+        out.write(byteArrayOf((if (seeThrough) CLEAR_INDEX else 0).toByte(), 0))
         out.write(0x2C)
         word(0)
         word(0)
@@ -49,7 +61,9 @@ internal class GifWriter(private val out: OutputStream, private val width: Int, 
         // Colors are counted with five bits a channel.
         fun shrink(p: Int) = (p shr 9 and 0x7C00) or (p shr 6 and 0x3E0) or (p shr 3 and 0x1F)
         val counts = IntArray(32768)
-        pixels.forEach { counts[shrink(it)]++ }
+        fun clear(p: Int) = seeThrough && (p ushr 24) < 128
+        val colors = if (seeThrough) CLEAR_INDEX else 256
+        pixels.forEach { if (!clear(it)) counts[shrink(it)]++ }
         val used = (0 until 32768).filter { counts[it] > 0 }.toIntArray()
         fun channel(color: Int, c: Int) = color shr (10 - 5 * c) and 31
 
@@ -78,7 +92,7 @@ internal class GifWriter(private val out: OutputStream, private val width: Int, 
 
         // Halve the group that matters most until there are 256 (the median cut).
         val groups = mutableListOf(Group(0, used.size))
-        while (groups.size < 256) {
+        while (groups.size < colors) {
             val group = groups.filter { it.to - it.from > 1 }.maxByOrNull { it.total * (it.spread + 1) } ?: break
             val sorted = used.copyOfRange(group.from, group.to).sortedBy { channel(it, group.widest) }
             sorted.forEachIndexed { i, color -> used[group.from + i] = color }
@@ -102,7 +116,10 @@ internal class GifWriter(private val out: OutputStream, private val width: Int, 
             val mean = sums.map { ((it * 255 + total * 31 / 2) / (total * 31)).toInt() }
             palette[index] = (mean[0] shl 16) or (mean[1] shl 8) or mean[2]
         }
-        return ByteArray(pixels.size) { lookup[shrink(pixels[it])].toByte() }
+        return ByteArray(pixels.size) {
+            val p = pixels[it]
+            (if (clear(p)) CLEAR_INDEX else lookup[shrink(p)]).toByte()
+        }
     }
 
     /** The LZW packing GIF uses. */

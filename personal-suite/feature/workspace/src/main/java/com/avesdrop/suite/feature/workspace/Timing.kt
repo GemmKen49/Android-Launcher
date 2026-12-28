@@ -30,16 +30,6 @@ internal fun AudioLayer.trimmed(atStart: Boolean, deltaMs: Long): AudioLayer =
         copy(endMs = (endMs + deltaMs).coerceIn(minOf(sourceDurationMs, startMs + MIN_CLIP_MS), sourceDurationMs))
     }
 
-internal fun Overlay.trimmed(atStart: Boolean, deltaMs: Long): Overlay {
-    if (!atStart) return copy(durationMs = (durationMs + deltaMs).coerceIn(MIN_CLIP_MS, maxOf(MIN_CLIP_MS, longestMs)))
-    var earliest = 0L
-    if (kind == OverlayKind.Video) earliest = maxOf(0L, atMs - startMs)
-    val at = (atMs + deltaMs).coerceIn(earliest, maxOf(earliest, endAtMs - MIN_CLIP_MS))
-    return startingAt(at) ?: this
-}
-
-// ---- fades between clips ----
-
 internal const val TRANSITION_NONE = 0
 internal const val TRANSITION_BLACK = 1
 internal const val TRANSITION_WHITE = 2
@@ -52,15 +42,11 @@ internal data class Fading(val atMs: Long, val halfMs: Long, val color: Int) {
         if (halfMs <= 0) 0f else (1f - abs(timeMs - atMs).toFloat() / halfMs).coerceIn(0f, 1f)
 }
 
-/** The fades set on the clips. Each follows its clip; on the last clip it is a fade out at the end. */
-internal fun List<Clip>.fadings(): List<Fading> {
-    var end = 0L
-    return mapIndexedNotNull { i, clip ->
-        end += clip.timelineMs
-        if (clip.transition == TRANSITION_NONE) return@mapIndexedNotNull null
-        // Never more than half of either clip, so two fades can't run into each other.
-        val room = minOf(clip.timelineMs, getOrNull(i + 1)?.timelineMs ?: Long.MAX_VALUE)
-        val half = minOf(clip.transitionMs, room) / 2
-        Fading(end, half, if (clip.transition == TRANSITION_WHITE) -1 else 0xFF000000.toInt())
-    }
+/** The fades through black or white: each over the end of a clip and the start of the one that follows it in its row. */
+internal fun List<Clip>.fadings(): List<Fading> = mapNotNull { clip ->
+    if (clip.transition == TRANSITION_NONE) return@mapNotNull null
+    val next = following(clip)
+    val room = minOf(clip.timelineMs, next?.timelineMs ?: Long.MAX_VALUE)
+    val half = minOf(clip.transitionMs, room) / 2
+    Fading(clip.endAtMs, half, if (clip.transition == TRANSITION_WHITE) -1 else 0xFF000000.toInt())
 }

@@ -1,6 +1,5 @@
 package com.avesdrop.suite.feature.workspace
 
-import java.io.File
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -10,6 +9,9 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -42,13 +44,12 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 
 private val TRACK_TOP = 30.dp
-private val TRACK_HEIGHT = 56.dp
-private val TILE = 56.dp
-private val SOUND_TOP = 94.dp
+private val TRACK_HEIGHT = 56.dp // with one row
+private val ROW_HEIGHT = 46.dp // with several
+private val ROW_GAP = 4.dp
+private const val ROWS_SEEN = 3 // more than this scroll up and down
 private val SOUND_HEIGHT = 34.dp
 private val SOUND_STEP = 38.dp
-private val OVERLAY_HEIGHT = 26.dp
-private val OVERLAY_STEP = 30.dp
 
 /** Seconds between the labels of the time ruler; the first that leaves them far enough apart is used. */
 private val TICKS_MS = longArrayOf(1_000, 2_000, 5_000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000)
@@ -58,9 +59,9 @@ internal data class TimelineState(
     val project: Project,
     val timeMs: Long,
     val pxPerMs: Float,
-    val selectedClip: Int?,
+    val selectedClip: Long?,
     val selectedLayer: Long?,
-    val selectedOverlay: Long?,
+    val cover: Pair<String, Long>?,
 )
 
 internal class TimelineActions(
@@ -68,20 +69,22 @@ internal class TimelineActions(
     val scrub: (dx: Float) -> Unit,
     val scrubEnd: () -> Unit,
     val zoom: (Float) -> Unit,
-    val clip: (Int) -> Unit,
+    val clip: (Long) -> Unit,
     val layer: (Long) -> Unit,
-    val overlay: (Long) -> Unit,
     val addClip: () -> Unit,
     val addSound: () -> Unit,
     val mute: () -> Unit,
     val cover: () -> Unit,
-    val transition: (Int) -> Unit, // the fade after that clip
+    val transition: (Long) -> Unit, // the fade after that clip
     val trimStart: (TrimKind, Long, Boolean) -> Unit, // true: its start is dragged, false: its end
     val trimBy: (Float) -> Unit, // pixels, to the right is positive
     val trimEnd: () -> Unit,
+    val moveStart: (Long) -> Unit, // a clip is held and dragged to another time
+    val moveBy: (Float) -> Unit,
+    val moveEnd: () -> Unit,
 )
 
-internal enum class TrimKind { Clip, Sound, Top }
+internal enum class TrimKind { Clip, Sound }
 
 /** Puts a child at [x] pixels and [top], at exactly the size it asks for, even past the edges of the timeline. */
 private fun Modifier.at(x: Float, top: Dp): Modifier = this
@@ -89,8 +92,9 @@ private fun Modifier.at(x: Float, top: Dp): Modifier = this
     .offset { IntOffset(x.roundToInt(), top.roundToPx()) }
 
 /**
- * The timeline: the playhead stays in the middle and everything moves under it. Drag to move through time, pinch to
- * zoom. Only what is on screen is built, so long videos stay light.
+ * The timeline: the playhead stays in the middle and everything moves under it. A higher row is higher on screen and
+ * covers the ones below it in the picture; the sounds are underneath. Drag to move through time, pinch to zoom, hold a
+ * clip to drag it elsewhere. Only what is on screen is built, so long videos stay light.
  */
 @Composable
 internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: Modifier = Modifier) {
@@ -101,13 +105,19 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
     val pxPerMs = state.pxPerMs
     // The gesture handler lives across recompositions, so it must call the newest functions.
     val latest by rememberUpdatedState(actions)
-    // Text and pictures have rows of their own under the sounds.
-    val rows = if (clips.isAudioOnly) emptyMap() else overlayRows(project.overlays)
-    val soundsHeight = if (project.layers.isEmpty()) 138.dp else 172.dp
+    val rows = clips.rowCount().coerceAtLeast(1)
+    val rowHeight = if (rows == 1) TRACK_HEIGHT else ROW_HEIGHT
+    val rowStep = rowHeight + ROW_GAP
+    val rowsHeight = rowStep * minOf(rows, ROWS_SEEN)
+    val bottomRow = TRACK_TOP + rowsHeight - rowStep // where the first row is when the rows are scrolled all the way down
+    val soundTop = TRACK_TOP + rowsHeight + 4.dp
+    val rowScroll = rememberScrollState()
+    // The first row stays in view when rows come and go.
+    LaunchedEffect(rows) { rowScroll.scrollTo(Int.MAX_VALUE) }
 
     BoxWithConstraints(
         modifier
-            .height(soundsHeight + OVERLAY_STEP * (rows.values.maxOfOrNull { it + 1 } ?: 0))
+            .height(soundTop + if (project.layers.isEmpty()) SOUND_STEP else SOUND_STEP * Lane.entries.size)
             .clipToBounds()
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -116,7 +126,7 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                     var active = false
                     do {
                         val event = awaitPointerEvent()
-                        // A trim handle has taken this touch.
+                        // A trim handle, a held clip or the rows have taken this touch.
                         if (!active && event.changes.any { it.isConsumed }) break
                         val fingers = event.changes.count { it.pressed }
                         val pan = event.calculatePan().x
@@ -135,9 +145,10 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
             },
     ) {
         val width = with(density) { maxWidth.toPx() }
-        val tile = with(density) { TILE.toPx() }
+        val tile = with(density) { rowHeight.toPx() }
         val start = width / 2f - state.timeMs * pxPerMs // where time 0 is
         fun xOf(ms: Long) = start + ms * pxPerMs
+        fun topOf(row: Int) = rowStep * (rows - 1 - row) // the highest row comes first
 
         Ruler(total, start, pxPerMs, width)
 
@@ -145,22 +156,22 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
         val side = with(density) { 60.dp.toPx() }
         if (start > 0f && !clips.isAudioOnly) {
             Column(
-                Modifier.at(start - side * 2.1f, TRACK_TOP).size(56.dp).clickable { latest.mute() },
+                Modifier.at(start - side * 2.1f, bottomRow).size(rowHeight).clickable { latest.mute() },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
                 Icon(
                     painterResource(if (project.muted) R.drawable.ic_ws_volume_off else R.drawable.ic_ws_volume),
                     contentDescription = null,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(20.dp),
                 )
                 Text(if (project.muted) "Unmute" else "Mute", style = MaterialTheme.typography.labelSmall)
             }
             Box(
-                Modifier.at(start - side * 1.1f, TRACK_TOP).size(56.dp).clip(RoundedCornerShape(8.dp)).clickable { latest.cover() },
+                Modifier.at(start - side * 1.1f, bottomRow).size(rowHeight).clip(RoundedCornerShape(8.dp)).clickable { latest.cover() },
                 contentAlignment = Alignment.Center,
             ) {
-                project.cover()?.let { (path, ms) -> Frame(path, ms, Modifier.matchParentSize()) }
+                state.cover?.let { (path, ms) -> Frame(path, ms, Modifier.matchParentSize()) }
                 Text(
                     "Cover",
                     style = MaterialTheme.typography.labelSmall,
@@ -170,58 +181,131 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
             }
         }
 
-        var clipStart = 0L
-        clips.forEachIndexed { index, clip ->
-            val left = xOf(clipStart)
-            val right = xOf(clipStart + clip.timelineMs)
-            clipStart += clip.timelineMs
-            val from = maxOf(left, -tile)
-            val until = minOf(right - 2f, width + tile)
-            if (until > from) key(clip.id) {
-                Box(
-                    Modifier
-                        .at(from, TRACK_TOP)
-                        .width(with(density) { (until - from).toDp() })
-                        .height(TRACK_HEIGHT)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable { latest.clip(index) },
-                ) {
-                    if (clip.kind == ClipKind.Audio) {
-                        val perPx = clip.speed / pxPerMs
-                        WaveStrip(
-                            clip.path,
-                            clip.sourceDurationMs,
-                            clip.startMs + ((from - left) * perPx).toLong(),
-                            clip.startMs + ((until - left) * perPx).toLong(),
-                            Modifier.fillMaxSize().padding(vertical = 6.dp),
-                        )
-                    } else {
-                        val first = floor((from - left) / tile).toInt()
-                        val last = ceil((until - left) / tile).toInt()
-                        for (i in first until last) {
-                            key(i) {
-                                val inside = ((i + 0.5f) * tile / pxPerMs * clip.speed).toLong()
-                                val time = if (clip.kind == ClipKind.Image) 0L else (clip.startMs + inside).coerceAtMost(clip.endMs)
-                                Frame(clip.path, time, Modifier.at(left + i * tile - from, 0.dp).size(TILE))
-                            }
-                        }
-                    }
-                    Text(
-                        text = timelineClock(clip.timelineMs) + if (clip.speed != 1f) "  ${speedLabel(clip.speed)}" else "",
-                        fontSize = 10.sp,
-                        color = Color.White,
-                        maxLines = 1,
-                        modifier = Modifier.padding(3.dp).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 3.dp),
-                    )
-                    if (index == state.selectedClip) {
-                        Box(Modifier.matchParentSize().border(2.dp, Color.White, RoundedCornerShape(4.dp)))
+        // Handles on both ends of what is selected, to drag its start and end.
+        @Composable
+        fun handles(kind: TrimKind, id: Long, fromMs: Long, untilMs: Long, top: Dp, height: Dp) {
+            val wide = with(density) { 24.dp.toPx() }
+            listOf(true, false).forEach { atStart ->
+                val x = xOf(if (atStart) fromMs else untilMs)
+                if (x > -wide && x < width + wide) {
+                    key(kind, id, atStart) {
+                        TrimHandle(if (atStart) x - wide else x, top, height, { latest.trimStart(kind, id, atStart) }, latest)
                     }
                 }
             }
         }
 
-        // The sound tracks under the clips.
+        Box(Modifier.at(0f, TRACK_TOP).width(maxWidth).height(rowsHeight).verticalScroll(rowScroll)) {
+            Box(Modifier.width(this@BoxWithConstraints.maxWidth).height(rowStep * rows)) {
+                clips.forEach { clip ->
+                    val left = xOf(clip.atMs)
+                    val right = xOf(clip.endAtMs)
+                    val from = maxOf(left, -tile)
+                    val until = minOf(right - 2f, width + tile)
+                    if (until > from) key(clip.id) {
+                        Box(
+                            Modifier
+                                .at(from, topOf(clip.row))
+                                .width(with(density) { (until - from).toDp() })
+                                .height(rowHeight)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(
+                                    if (clip.kind == ClipKind.Text) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                )
+                                .clickable { latest.clip(clip.id) }
+                                .pointerInput(clip.id) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { latest.moveStart(clip.id) },
+                                        onDragEnd = { latest.moveEnd() },
+                                        onDragCancel = { latest.moveEnd() },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            latest.moveBy(amount.x)
+                                        },
+                                    )
+                                },
+                        ) {
+                            if (clip.kind == ClipKind.Audio) {
+                                val perPx = clip.speed / pxPerMs
+                                WaveStrip(
+                                    clip.path,
+                                    clip.sourceDurationMs,
+                                    clip.startMs + ((from - left) * perPx).toLong(),
+                                    clip.startMs + ((until - left) * perPx).toLong(),
+                                    Modifier.fillMaxSize().padding(vertical = 6.dp),
+                                )
+                            } else if (clip.kind == ClipKind.Text) {
+                                Text(
+                                    clip.text.replace('\n', ' '),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Clip,
+                                    modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 6.dp),
+                                )
+                            } else {
+                                val first = floor((from - left) / tile).toInt()
+                                val last = ceil((until - left) / tile).toInt()
+                                for (i in first until last) {
+                                    key(i) {
+                                        val inside = ((i + 0.5f) * tile / pxPerMs * clip.speed).toLong()
+                                        val time = if (clip.isStill) 0L else (clip.startMs + inside).coerceAtMost(clip.endMs)
+                                        Frame(clip.path, time, Modifier.at(left + i * tile - from, 0.dp).size(rowHeight))
+                                    }
+                                }
+                            }
+                            Text(
+                                text = timelineClock(clip.timelineMs) + if (clip.speed != 1f) "  ${speedLabel(clip.speed)}" else "",
+                                fontSize = 10.sp,
+                                color = Color.White,
+                                maxLines = 1,
+                                modifier = Modifier.padding(3.dp).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 3.dp),
+                            )
+                            if (clip.id == state.selectedClip) {
+                                Box(Modifier.matchParentSize().border(2.dp, Color.White, RoundedCornerShape(4.dp)))
+                            }
+                        }
+                    }
+                }
+
+                // Between two clips of a row, and at the end of the first: the fade there.
+                if (!clips.isAudioOnly) {
+                    val last = clips.filter { it.row == 0 }.maxByOrNull { it.endAtMs }?.id
+                    clips.forEach { clip ->
+                        val next = clips.following(clip)
+                        val x = xOf(clip.endAtMs)
+                        val beside = state.selectedClip == clip.id || state.selectedClip == next?.id // the handles are there
+                        if ((next != null || clip.id == last) && !beside && x > -tile && x < width + tile) {
+                            key("fade", clip.id) {
+                                val half = with(density) { 11.dp.toPx() }
+                                Box(
+                                    Modifier
+                                        .at(x - half, topOf(clip.row) + (rowHeight - 22.dp) / 2)
+                                        .size(22.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(
+                                            if (clip.transition == TRANSITION_NONE) Color.White else MaterialTheme.colorScheme.primary,
+                                        )
+                                        .clickable { latest.transition(clip.id) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(Modifier.width(2.dp).height(12.dp).background(Color.Black))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                clips.firstOrNull { it.id == state.selectedClip }?.let { clip ->
+                    handles(TrimKind.Clip, clip.id, clip.atMs, clip.endAtMs, topOf(clip.row), rowHeight)
+                }
+            }
+        }
+
+        // The sound tracks under the rows.
         if (project.layers.isEmpty()) {
             if (total > 0) {
                 val from = maxOf(xOf(0), -tile)
@@ -229,7 +313,7 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                 if (until > from) {
                     Row(
                         Modifier
-                            .at(from, SOUND_TOP)
+                            .at(from, soundTop)
                             .width(with(density) { (until - from).toDp() })
                             .height(SOUND_HEIGHT)
                             .clip(RoundedCornerShape(4.dp))
@@ -255,7 +339,7 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                         key(layer.id) {
                             Box(
                                 Modifier
-                                    .at(from, SOUND_TOP + SOUND_STEP * row)
+                                    .at(from, soundTop + SOUND_STEP * row)
                                     .width(with(density) { (until - from).toDp() })
                                     .height(SOUND_HEIGHT)
                                     .alpha(if (layer.id in heard) 1f else 0.4f)
@@ -286,105 +370,22 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                 }
             }
         }
-
-        project.overlays.forEach { overlay ->
-            val row = rows[overlay.id] ?: return@forEach
-            val left = xOf(overlay.atMs)
-            val from = maxOf(left, -tile)
-            val until = minOf(xOf(overlay.endAtMs), width + tile)
-            if (until > from) {
-                key(overlay.id) {
-                    Box(
-                        Modifier
-                            .at(from, soundsHeight + OVERLAY_STEP * row)
-                            .width(with(density) { (until - from).toDp() })
-                            .height(OVERLAY_HEIGHT)
-                            .alpha(if (overlay.atMs < total) 1f else 0.4f)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .clickable { latest.overlay(overlay.id) },
-                    ) {
-                        Text(
-                            if (overlay.kind == OverlayKind.Text) overlay.text.replace('\n', ' ') else File(overlay.path).name,
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Clip,
-                            modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 6.dp),
-                        )
-                        if (overlay.id == state.selectedOverlay) {
-                            Box(Modifier.matchParentSize().border(2.dp, Color.White, RoundedCornerShape(4.dp)))
-                        }
-                    }
-                }
-            }
-        }
-
-        // Between the clips: the fade from one to the next.
-        if (!clips.isAudioOnly) {
-            var end = 0L
-            clips.forEachIndexed { index, clip ->
-                end += clip.timelineMs
-                val x = xOf(end)
-                val beside = state.selectedClip == index || state.selectedClip == index + 1 // the handles are there
-                if (!beside && x > -tile && x < width + tile) {
-                    key("fade", clip.id) {
-                        val half = with(density) { 11.dp.toPx() }
-                        Box(
-                            Modifier
-                                .at(x - half, TRACK_TOP + 17.dp)
-                                .size(22.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(if (clip.transition == TRANSITION_NONE) Color.White else MaterialTheme.colorScheme.primary)
-                                .clickable { latest.transition(index) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(Modifier.width(2.dp).height(12.dp).background(Color.Black))
-                        }
-                    }
-                }
-            }
-        }
-
-        // Handles on both ends of what is selected, to drag its start and end.
-        @Composable
-        fun handles(kind: TrimKind, id: Long, fromMs: Long, untilMs: Long, top: Dp, height: Dp) {
-            val wide = with(density) { 24.dp.toPx() }
-            listOf(true, false).forEach { atStart ->
-                val x = xOf(if (atStart) fromMs else untilMs)
-                if (x > -wide && x < width + wide) {
-                    key(kind, id, atStart) {
-                        TrimHandle(if (atStart) x - wide else x, top, height, { latest.trimStart(kind, id, atStart) }, latest)
-                    }
-                }
-            }
-        }
-        state.selectedClip?.let { index ->
-            clips.getOrNull(index)?.let { clip ->
-                val from = clips.startOf(index)
-                handles(TrimKind.Clip, clip.id, from, from + clip.timelineMs, TRACK_TOP, TRACK_HEIGHT)
-            }
-        }
         project.layers.firstOrNull { it.id == state.selectedLayer }?.let { layer ->
             val length = project.layers.heard(layer.lane, total).firstOrNull { it.layer.id == layer.id }?.lengthMs
                 ?: layer.lengthMs
             handles(
                 TrimKind.Sound, layer.id, layer.atMs, layer.atMs + length,
-                SOUND_TOP + SOUND_STEP * Lane.entries.indexOf(layer.lane), SOUND_HEIGHT,
+                soundTop + SOUND_STEP * Lane.entries.indexOf(layer.lane), SOUND_HEIGHT,
             )
         }
-        project.overlays.firstOrNull { it.id == state.selectedOverlay }?.let { overlay ->
-            rows[overlay.id]?.let { row ->
-                handles(TrimKind.Top, overlay.id, overlay.atMs, overlay.endAtMs, soundsHeight + OVERLAY_STEP * row, OVERLAY_HEIGHT)
-            }
-        }
 
-        // The playhead, and the button that adds to the end, which stays put.
+        // The playhead, and the button that adds to the end of the first row, which stays put.
         Box(Modifier.align(Alignment.TopCenter).padding(top = 22.dp).width(2.dp).fillMaxHeight().background(Color.White))
         Box(
             Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = TRACK_TOP + 6.dp, end = 10.dp)
-                .size(44.dp)
+                .padding(top = bottomRow + (rowHeight - 40.dp) / 2, end = 10.dp)
+                .size(40.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.White)
                 .clickable { latest.addClip() },

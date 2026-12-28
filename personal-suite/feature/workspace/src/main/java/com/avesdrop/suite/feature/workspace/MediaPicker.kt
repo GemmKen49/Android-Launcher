@@ -75,7 +75,7 @@ internal fun MediaPickerDialog(
                 val options = when {
                     single != null -> kinds
                     replacing -> listOf(ClipKind.Video, ClipKind.Image)
-                    else -> ClipKind.entries.toList()
+                    else -> listOf(ClipKind.Video, ClipKind.Image, ClipKind.Audio)
                 }
                 options.filter { !replacing || kind != ClipKind.Audio }.forEach { option ->
                     FilterChip(selected = kind == option, onClick = { onKind(option) }, label = { Text(option.name) })

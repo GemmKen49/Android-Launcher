@@ -125,31 +125,13 @@ internal fun moveCrop(crop: CropFractions, dx: Float, dy: Float): CropFractions 
 
 // ---- changes to the list of clips ----
 
-/** The clips with [extra] put in at [sourcePointMs] of clip [index], splitting it unless that is right at an end. */
-internal fun List<Clip>.insertingAt(index: Int, sourcePointMs: Long, extra: Clip): List<Clip> {
-    val clip = this[index]
-    val result = toMutableList()
-    when {
-        sourcePointMs - clip.startMs < MIN_CLIP_MS -> result.add(index, extra)
-        clip.endMs - sourcePointMs < MIN_CLIP_MS -> {
-            // The fade now follows what was added.
-            result[index] = clip.copy(transition = TRANSITION_NONE)
-            result.add(index + 1, extra.copy(transition = clip.transition, transitionMs = clip.transitionMs))
-        }
-        else -> {
-            result[index] = clip.copy(endMs = sourcePointMs, transition = TRANSITION_NONE)
-            result.add(index + 1, extra)
-            result.add(index + 2, clip.copy(id = extra.id + 1, startMs = sourcePointMs))
-        }
-    }
-    return result
-}
-
 /** [new] in the place of [old]: as long on the timeline where the new file allows, with the same edits. */
 internal fun replacement(old: Clip, new: Clip): Clip {
     val kept = new.copy(
         turns = old.turns, mirror = old.mirror, look = old.look,
         transition = old.transition, transitionMs = old.transitionMs,
+        atMs = old.atMs, row = old.row, x = old.x, y = old.y, scale = old.scale, byWidth = old.byWidth, rotation = old.rotation,
+        keys = old.keys, keyStrength = old.keyStrength, keyFromMs = old.keyFromMs, keyToMs = old.keyToMs,
     )
     return if (new.kind == ClipKind.Image) {
         kept.copy(startMs = 0L, endMs = old.timelineMs.coerceIn(MIN_CLIP_MS, IMAGE_MAX_MS))
@@ -165,7 +147,7 @@ internal fun replacement(old: Clip, new: Clip): Clip {
  */
 internal fun Project.extractingSound(index: Int, id: Long): Project? {
     val clip = clips[index]
-    val at = clips.startOf(index)
+    val at = clip.atMs
     val until = at + clip.timelineMs
     val total = clips.totalMs()
     val lane = Lane.entries.firstOrNull { lane -> layers.heard(lane, total).none { it.layer.atMs < until && it.endAtMs > at } }

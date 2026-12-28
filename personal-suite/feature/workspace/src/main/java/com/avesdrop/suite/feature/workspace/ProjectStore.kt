@@ -88,11 +88,16 @@ internal class ProjectStore(context: Context) {
     }
 
     fun duplicate(id: String) {
-        load(id)?.let { create("${it.name} copy", it.kind, it.data) }
+        val copy = load(id)?.let { create("${it.name} copy", it.kind, it.data) } ?: return
+        runCatching { if (stillFile(id).isFile) stillFile(id).copyTo(stillFile(copy.id), overwrite = true) }
     }
+
+    /** The project's thumbnail: the finished picture at its cover moment. */
+    fun stillFile(id: String): File = File(File(filesDir, "workspace_stills").apply { mkdirs() }, "$id.jpg")
 
     fun delete(id: String) {
         file(id).delete()
+        stillFile(id).delete()
         removeUnusedFrames()
     }
 

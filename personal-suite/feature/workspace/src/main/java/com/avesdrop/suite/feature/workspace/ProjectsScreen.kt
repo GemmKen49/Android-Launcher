@@ -19,6 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.avesdrop.suite.core.design.rememberKeptGridState
 import com.avesdrop.suite.core.media.NamePromptDialog
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,14 +28,16 @@ import com.avesdrop.suite.core.R as CoreR
 /** What a project's card shows, worked out from its saved text. */
 private class ProjectCard(val project: SavedProject, val cover: Pair<String, Long>?, val detail: String)
 
-private fun cardFor(project: SavedProject): ProjectCard {
+private fun cardFor(project: SavedProject, still: File): ProjectCard {
     if (project.kind == ProjectKind.Photo) {
         val path = runCatching { decodeRecipe(project.data).path }.getOrNull()
         return ProjectCard(project, path?.let { it to 0L }, "Photo")
     }
     val media = decodeProject(project.data)
     val kind = if (media.clips.isAudioOnly) "Audio" else "Video"
-    return ProjectCard(project, media.cover(), "$kind · ${timelineClock(media.clips.totalMs())}")
+    // The file's time goes with it, so a newly drawn thumbnail is read again.
+    val cover = if (still.isFile) still.path to still.lastModified() else media.cover()
+    return ProjectCard(project, cover, "$kind · ${timelineClock(media.clips.totalMs())}")
 }
 
 /** Workspace's first screen: start a new project, or go on with a saved one. */
@@ -47,7 +50,7 @@ internal fun ProjectsScreen(store: ProjectStore, onOpen: (String) -> Unit, onNew
     var renaming by remember { mutableStateOf<SavedProject?>(null) }
     var deleting by remember { mutableStateOf<SavedProject?>(null) }
     val cards by produceState<List<ProjectCard>?>(null, tick) {
-        value = withContext(Dispatchers.IO) { store.list().map(::cardFor) }
+        value = withContext(Dispatchers.IO) { store.list().map { cardFor(it, store.stillFile(it.id)) } }
     }
 
     fun change(action: () -> Unit) {

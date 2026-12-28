@@ -175,6 +175,10 @@ internal class FrameReader(path: String, colors: List<Int>, strength: Int) : Clo
      * The frame showing at [timeUs], [shownWidth] pixels wide, with the colors removed if [keyed]. Null when nothing
      * could be read.
      */
+    /** The size of the picture once it is upright. */
+    val width: Int get() = if (decoder.rotation % 180 != 0) decoder.height else decoder.width
+    val height: Int get() = if (decoder.rotation % 180 != 0) decoder.width else decoder.height
+
     fun frameAt(timeUs: Long, shownWidth: Int, keyed: Boolean = true): Bitmap? {
         // The frame has to be read again when the green screen starts or stops on it.
         val back = timeUs < askedUs || (held != null && keyed != heldKeyed)

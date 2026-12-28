@@ -86,7 +86,6 @@ internal data class Project(
     val resolution: Int = 1080,
     val coverPath: String = "", // the picture chosen for the project list; "" uses the first clip
     val coverMs: Long = 0L,
-    val overlays: List<Overlay> = emptyList(), // text and pictures on top, the last one uppermost
     val coverImage: Boolean = false, // [coverPath] is a picture chosen for the cover, not a moment of the video
     val coverAtMs: Long = -1L, // the moment on the timeline chosen as cover, -1 when none was
 ) {
@@ -95,30 +94,26 @@ internal data class Project(
 }
 
 /** The picture (file and time in it) that stands for the project, or null when there is nothing to show. */
+/** The picture standing for the project before its own has been drawn: the chosen one, or the first clip's. */
 internal fun Project.cover(): Pair<String, Long>? {
-    if (coverPath.isNotEmpty()) return coverPath to coverMs
-    val first = clips.firstOrNull { it.kind != ClipKind.Audio } ?: return null
-    return first.path to if (first.kind == ClipKind.Image) 0L else first.startMs
+    if (coverImage && coverPath.isNotEmpty()) return coverPath to 0L
+    val first = clips.filter { it.kind == ClipKind.Video || it.kind == ClipKind.Image }.minByOrNull { it.atMs } ?: return null
+    return first.path to if (first.isStill) 0L else first.startMs
 }
 
-/**
- * Adds what was picked, in the order it was picked. Pictures go on the end of the main track (starting a new one if it
- * held only sound). Sound goes on the main track of a sound-only project, and otherwise on the Music track from
- * [playheadMs]. Returns the new project and how many sounds found no room.
- */
 internal fun Project.adding(picked: List<Clip>, playheadMs: Long): Pair<Project, Int> {
     val visuals = picked.filter { it.kind != ClipKind.Audio }
     val sounds = picked.filter { it.kind == ClipKind.Audio }
     var result = this
     if (visuals.isNotEmpty()) {
         result = if (result.clips.isAudioOnly) {
-            result.copy(clips = visuals, layers = emptyList(), overlays = emptyList())
+            result.copy(clips = visuals.appendedTo(emptyList()), layers = emptyList())
         } else {
-            result.copy(clips = result.clips + visuals)
+            result.copy(clips = result.clips + visuals.appendedTo(result.clips))
         }
     }
     if (visuals.isEmpty() && result.clips.accepts(ClipKind.Audio)) {
-        return result.copy(clips = result.clips + sounds) to 0
+        return result.copy(clips = (result.clips + sounds).settled()) to 0
     }
     return result.addingLayers(sounds, Lane.Music, playheadMs)
 }
@@ -152,21 +147,8 @@ internal fun Project.encode(): String {
                 .put("fadeIn", l.fadeInMs).put("fadeOut", l.fadeOutMs),
         )
     }
-    val tops = JSONArray()
-    overlays.forEach { o ->
-        tops.put(
-            JSONObject()
-                .put("id", o.id).put("kind", o.kind.name).put("at", o.atMs).put("length", o.durationMs)
-                .put("size", o.size.toDouble()).put("text", o.text).put("path", o.path)
-                .put("x", o.x.toDouble()).put("y", o.y.toDouble()).put("rotation", o.rotation.toDouble())
-                .put("color", o.color).put("look", o.look.name)
-                .put("start", o.startMs).put("src", o.sourceMs).put("volume", o.volume.toDouble())
-                .put("keys", JSONArray(o.keys)).put("keyStrength", o.keyStrength)
-                .put("keyFrom", o.keyFromMs).put("keyTo", o.keyToMs),
-        )
-    }
     return JSONObject()
-        .put("clips", clips.encode()).put("layers", array).put("overlays", tops)
+        .put("clips", clips.encode()).put("layers", array).put("rows", 1)
         .put("muted", muted).put("ratio", ratio).put("resolution", resolution)
         .put("cover", coverPath).put("coverMs", coverMs)
         .put("coverImage", coverImage).put("coverAt", coverAtMs)
@@ -187,25 +169,7 @@ internal fun decodeProject(json: String): Project = try {
             fadeInMs = o.optLong("fadeIn"), fadeOutMs = o.optLong("fadeOut"),
         )
     }
-    val tops = root.optJSONArray("overlays") ?: JSONArray() // drafts from before there were overlays
-    val overlays = (0 until tops.length()).map { i ->
-        val o = tops.getJSONObject(i)
-        Overlay(
-            id = o.getLong("id"),
-            kind = OverlayKind.entries.firstOrNull { it.name == o.optString("kind") } ?: OverlayKind.Text,
-            atMs = o.getLong("at"), durationMs = o.getLong("length"), size = o.getDouble("size").toFloat(),
-            text = o.optString("text"), path = o.optString("path"),
-            x = o.optDouble("x", 0.5).toFloat(), y = o.optDouble("y", 0.5).toFloat(),
-            rotation = o.optDouble("rotation", 0.0).toFloat(), color = o.optInt("color", -1),
-            look = TextLook.entries.firstOrNull { it.name == o.optString("look") } ?: TextLook.Outline,
-            startMs = o.optLong("start"), sourceMs = o.optLong("src"), volume = o.optDouble("volume", 1.0).toFloat(),
-            keys = o.optJSONArray("keys")?.let { keys -> List(keys.length()) { keys.getInt(it) } }.orEmpty(),
-            keyStrength = o.optInt("keyStrength", KEY_STRENGTH),
-            keyFromMs = o.optLong("keyFrom"), keyToMs = o.optLong("keyTo"),
-        )
-    }
-    Project(
-        overlays = overlays,
+    val project = Project(
         clips = decodeClips(root.getString("clips")),
         layers = layers,
         muted = root.optBoolean("muted"),
@@ -216,6 +180,46 @@ internal fun decodeProject(json: String): Project = try {
         coverImage = root.optBoolean("coverImage"),
         coverAtMs = root.optLong("coverAt", -1L),
     )
+    if (root.has("rows")) project else project.upgraded(root.optJSONArray("overlays") ?: JSONArray())
 } catch (e: Exception) {
     Project()
+}
+
+/**
+ * A project saved before there were rows: its clips followed each other, and text, pictures and videos on top were kept
+ * apart. They all become items on the timeline, the ones on top in rows above.
+ */
+private fun Project.upgraded(tops: JSONArray): Project {
+    var at = 0L
+    val main = clips.map { clip -> clip.copy(atMs = at).also { at += clip.timelineMs } }
+    val above = (0 until tops.length()).map { i ->
+        val o = tops.getJSONObject(i)
+        val kind = when (o.optString("kind")) {
+            "Video" -> ClipKind.Video
+            "Image" -> ClipKind.Image
+            else -> ClipKind.Text
+        }
+        val start = if (kind == ClipKind.Video) o.optLong("start") else 0L
+        val path = o.optString("path")
+        Clip(
+            id = o.getLong("id"), path = path,
+            name = if (kind == ClipKind.Text) o.optString("text") else path.substringAfterLast('/'),
+            sourceDurationMs = if (kind == ClipKind.Video) o.optLong("src") else IMAGE_MAX_MS,
+            startMs = start, endMs = start + o.getLong("length"),
+            volume = o.optDouble("volume", 1.0).toFloat(), kind = kind,
+            atMs = o.getLong("at"), row = 1 + i,
+            x = o.optDouble("x", 0.5).toFloat(), y = o.optDouble("y", 0.5).toFloat(),
+            scale = o.getDouble("size").toFloat(), byWidth = kind != ClipKind.Text,
+            rotation = o.optDouble("rotation", 0.0).toFloat(),
+            text = o.optString("text"), textColor = o.optInt("color", -1),
+            textLook = TextLook.entries.firstOrNull { it.name == o.optString("look") } ?: TextLook.Outline,
+            keys = o.optJSONArray("keys")?.let { keys -> List(keys.length()) { keys.getInt(it) } }.orEmpty(),
+            keyStrength = o.optInt("keyStrength", KEY_STRENGTH),
+            keyFromMs = o.optLong("keyFrom"), keyToMs = o.optLong("keyTo"),
+        )
+    }
+    val all = (main + above).settled()
+    // A cover chosen as a moment of a file is kept as the moment on the timeline.
+    val moment = if (!coverImage && coverAtMs < 0 && coverPath.isNotEmpty()) main.timelineOf(coverPath, coverMs) ?: -1L else coverAtMs
+    return copy(clips = all, coverAtMs = moment)
 }

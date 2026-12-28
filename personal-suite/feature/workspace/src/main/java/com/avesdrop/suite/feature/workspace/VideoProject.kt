@@ -9,14 +9,26 @@ internal const val MIN_CLIP_MS = 300L
 
 /** How long a picture stays on screen when added, and the longest it can be set to. */
 internal const val IMAGE_DEFAULT_MS = 3_000L
-internal const val IMAGE_MAX_MS = 60_000L
+internal const val IMAGE_MAX_MS = 600_000L
 
-internal enum class ClipKind { Video, Image, Audio }
+internal enum class ClipKind { Video, Image, Audio, Text }
+
+internal enum class TextLook { Plain, Outline, Box }
+
+internal const val KEY_STRENGTH = 40
+internal const val TEXT_DEFAULT_SIZE = 0.08f
+internal val TEXT_SIZES = 0.02f..0.3f
+
+/** The size of a picture or video, where 1 fills the frame as far as its shape allows. */
+internal val PICTURE_SIZES = 0.05f..5f
 
 /**
- * One clip on the timeline: the part [startMs]..[endMs] of a file, played at [speed] and [volume].
- * A picture has no time of its own: its "part" is simply how long it is shown.
- * The source file itself is never changed; only the export writes a new file.
+ * One item on the timeline: the part [startMs]..[endMs] of a file, played at [speed] and [volume]. A picture or a text
+ * has no time of its own: its "part" is simply how long it is shown. The source file itself is never changed; only the
+ * export writes a new file.
+ *
+ * Videos, pictures and texts are all placed the same way: from [atMs] on, in [row] (a higher row covers the ones below),
+ * with their middle at [x], [y] of the frame. In a timeline of nothing but sound the clips simply follow each other.
  */
 internal data class Clip(
     val id: Long,
@@ -34,9 +46,38 @@ internal data class Clip(
     val look: Look = Look(),
     val transition: Int = TRANSITION_NONE, // the fade after this clip
     val transitionMs: Long = TRANSITION_DEFAULT_MS,
+    val atMs: Long = 0L,
+    val row: Int = 0,
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    val scale: Float = 1f, // of the size that fits the frame; of a text, its letter height as a share of the frame width
+    val byWidth: Boolean = false, // [scale] is a share of the frame width instead (from older projects)
+    val rotation: Float = 0f, // degrees clockwise, on top of [turns]
+    val text: String = "",
+    val textColor: Int = -1,
+    val textLook: TextLook = TextLook.Outline,
+    val keys: List<Int> = emptyList(), // green screen: the colors made see-through
+    val keyStrength: Int = KEY_STRENGTH,
+    val keyFromMs: Long = 0L, // when the green screen starts, counted from the start of the clip
+    val keyToMs: Long = 0L, // and when it stops; 0 is the end
 ) {
     /** How long this clip lasts on the timeline (a faster clip is shorter). */
     val timelineMs: Long get() = ((endMs - startMs) / speed).toLong()
+    val endAtMs: Long get() = atMs + timelineMs
+
+    /** A picture or text: it has no time of its own and can be shown as long as wanted. */
+    val isStill: Boolean get() = kind == ClipKind.Image || kind == ClipKind.Text
+
+    fun isShownAt(timeMs: Long): Boolean = timeMs >= atMs && timeMs < endAtMs
+
+    fun isKeyedAt(timeMs: Long): Boolean {
+        val into = timeMs - atMs
+        return keys.isNotEmpty() && into >= keyFromMs && (keyToMs <= 0 || into < keyToMs)
+    }
+
+    /** The moment of the file shown at [timeMs] of the timeline. */
+    fun sourceAt(timeMs: Long): Long =
+        if (isStill) 0L else (startMs + ((timeMs - atMs) * speed).toLong()).coerceIn(startMs, maxOf(startMs, endMs - 1))
 }
 
 /** Where a point of the timeline falls: the clip, where that clip starts on the timeline, and how far into the clip (in video time). */
@@ -72,19 +113,16 @@ internal fun List<Clip>.simpleCut(): SimpleCut? {
     return if (removedMiddle) SimpleCut(first.endMs, last.startMs, keepSelection = false) else null
 }
 
-internal fun List<Clip>.totalMs(): Long = sumOf { it.timelineMs }
+internal fun List<Clip>.totalMs(): Long = maxOfOrNull { it.endAtMs } ?: 0L
 
-internal fun List<Clip>.startOf(index: Int): Long = take(index).sumOf { it.timelineMs }
 
 /** Where the moment [sourceMs] of the file [path] now is on the timeline, or null when it was cut away. */
 internal fun List<Clip>.timelineOf(path: String, sourceMs: Long): Long? {
-    val index = indexOfFirst { it.path == path && (it.kind == ClipKind.Image || (sourceMs >= it.startMs && sourceMs < it.endMs)) }
-    if (index < 0) return null
-    val clip = this[index]
-    val into = if (clip.kind == ClipKind.Image) 0L else ((sourceMs - clip.startMs) / clip.speed).toLong()
-    return startOf(index) + into
+    val clip = firstOrNull { it.path == path && (it.isStill || (sourceMs >= it.startMs && sourceMs < it.endMs)) } ?: return null
+    return clip.atMs + if (clip.isStill) 0L else ((sourceMs - clip.startMs) / clip.speed).toLong()
 }
 
+/** For a timeline of nothing but sound, which is played as one list. */
 internal fun List<Clip>.locate(timeMs: Long): Located? {
     if (isEmpty()) return null
     var start = 0L
@@ -114,7 +152,12 @@ internal fun List<Clip>.encode(): String {
                 .put("filter", c.look.filter).put("bright", c.look.brightness.toDouble())
                 .put("contrast", c.look.contrast.toDouble()).put("saturation", c.look.saturation.toDouble())
                 .put("warmth", c.look.warmth.toDouble())
-                .put("fade", c.transition).put("fadeMs", c.transitionMs),
+                .put("fade", c.transition).put("fadeMs", c.transitionMs)
+                .put("at", c.atMs).put("row", c.row).put("x", c.x.toDouble()).put("y", c.y.toDouble())
+                .put("scale", c.scale.toDouble()).put("byWidth", c.byWidth).put("angle", c.rotation.toDouble())
+                .put("text", c.text).put("textColor", c.textColor).put("textLook", c.textLook.name)
+                .put("keys", JSONArray(c.keys)).put("keyStrength", c.keyStrength)
+                .put("keyFrom", c.keyFromMs).put("keyTo", c.keyToMs),
         )
     }
     return array.toString()
@@ -139,6 +182,15 @@ internal fun decodeClips(json: String): List<Clip> = try {
                 o.optDouble("saturation", 1.0).toFloat(), o.optDouble("warmth", 0.0).toFloat(),
             ),
             transition = o.optInt("fade"), transitionMs = o.optLong("fadeMs", TRANSITION_DEFAULT_MS),
+            atMs = o.optLong("at"), row = o.optInt("row"),
+            x = o.optDouble("x", 0.5).toFloat(), y = o.optDouble("y", 0.5).toFloat(),
+            scale = o.optDouble("scale", 1.0).toFloat(), byWidth = o.optBoolean("byWidth"),
+            rotation = o.optDouble("angle", 0.0).toFloat(),
+            text = o.optString("text"), textColor = o.optInt("textColor", -1),
+            textLook = TextLook.entries.firstOrNull { it.name == o.optString("textLook") } ?: TextLook.Outline,
+            keys = o.optJSONArray("keys")?.let { keys -> List(keys.length()) { keys.getInt(it) } }.orEmpty(),
+            keyStrength = o.optInt("keyStrength", KEY_STRENGTH),
+            keyFromMs = o.optLong("keyFrom"), keyToMs = o.optLong("keyTo"),
         )
     }
 } catch (e: Exception) {

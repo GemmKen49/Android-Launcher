@@ -134,6 +134,7 @@ internal fun WorkspaceScreen(
                             }
                             saved.kind == ProjectKind.Media -> EditorPage(
                                 initial = saved.data,
+                                still = store.stillFile(saved.id),
                                 newFrameFile = store::newFrameFile,
                                 newReverseFile = store::newReverseFile,
                                 onSave = { store.save(saved.id, it) },

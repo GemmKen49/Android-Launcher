@@ -4,18 +4,17 @@ package com.avesdrop.suite.feature.workspace
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
-import androidx.media3.common.OverlaySettings
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
-import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
@@ -50,7 +49,7 @@ internal fun Clip.toMediaItem(): MediaItem {
 }
 
 /** Width and height of a clip's picture, upright, or null when it can't be read. */
-private fun pictureSize(clip: Clip): FrameSize? = runCatching {
+internal fun pictureSize(clip: Clip): FrameSize? = runCatching {
     if (clip.kind == ClipKind.Image) {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(clip.path, options)
@@ -71,15 +70,14 @@ private fun pictureSize(clip: Clip): FrameSize? = runCatching {
     }
 }.getOrNull()?.takeIf { it.width > 0 && it.height > 0 }
 
-/**
- * The picture size of the finished video: the shape is [ratio] ("9:16"), or that of the first clip when it is "",
- * and the shorter side is [resolution]. Blocking: call off the main thread.
- */
+/** The size of the finished picture: the chosen shape, or else that of the first video or picture. */
 internal fun outputSize(clips: List<Clip>, ratio: String, resolution: Int): FrameSize? {
-    val first = clips.firstOrNull { it.kind != ClipKind.Audio } ?: return null
+    if (clips.none { it.kind != ClipKind.Audio }) return null
     val parts = ratio.split(':').mapNotNull { it.toIntOrNull() }
     if (parts.size == 2) return frameSize(parts[0], parts[1], resolution)
-    // The first clip's shape as it is after its crop and turn.
+    val first = clips.filter { it.kind == ClipKind.Video || it.kind == ClipKind.Image }
+        .minWithOrNull(compareBy<Clip>({ it.row }, { it.atMs }))
+        ?: return frameSize(16, 9, resolution) // nothing but words
     val source = pictureSize(first) ?: return null
     val (width, height) = shownSize(source.width.toFloat(), source.height.toFloat(), first)
     return frameSize(width.roundToInt().coerceAtLeast(2), height.roundToInt().coerceAtLeast(2), resolution)
@@ -104,184 +102,160 @@ private class Fade(private val lengthMs: Long, private val fadeInMs: Long, priva
     }
 }
 
-/** One extra track: silence up to each sound, then the sound with its volume and fades. */
-private fun layerSequence(heard: List<Heard>): EditedMediaItemSequence {
+/** A piece of sound on the timeline: [lengthMs] of the timeline from [atMs], taken from [startMs] of a file. */
+internal data class SoundPart(
+    val path: String,
+    val startMs: Long,
+    val endMs: Long,
+    val atMs: Long,
+    val lengthMs: Long,
+    val speed: Float = 1f,
+    val volume: Float = 1f,
+    val fadeInMs: Long = 0L,
+    val fadeOutMs: Long = 0L,
+)
+
+private fun Heard.part() = SoundPart(
+    layer.path, layer.startMs, layer.startMs + lengthMs, layer.atMs, lengthMs,
+    volume = layer.volume, fadeInMs = layer.fadeInMs, fadeOutMs = layer.fadeOutMs,
+)
+
+private fun Clip.sound() = SoundPart(path, startMs, endMs, atMs, timelineMs, speed = speed, volume = volume)
+
+/** The parts, which don't overlap, one after another with silence between. */
+private fun soundSequence(parts: List<SoundPart>): EditedMediaItemSequence {
     val sequence = EditedMediaItemSequence.Builder()
     var cursorMs = 0L
-    heard.forEach { (layer, lengthMs) ->
-        if (layer.atMs > cursorMs) sequence.addGap((layer.atMs - cursorMs) * 1000)
+    parts.sortedBy { it.atMs }.forEach { part ->
+        if (part.atMs > cursorMs) sequence.addGap((part.atMs - cursorMs) * 1000)
         val audio = mutableListOf<AudioProcessor>()
-        if (layer.volume != 1f) audio += volumeProcessor(layer.volume)
-        if (layer.fadeInMs > 0 || layer.fadeOutMs > 0) {
-            audio += GainProcessor(Fade(lengthMs, layer.fadeInMs, layer.fadeOutMs))
+        if (part.speed != 1f) audio += SonicAudioProcessor().apply { setSpeed(part.speed) }
+        if (part.volume != 1f) audio += volumeProcessor(part.volume)
+        if (part.fadeInMs > 0 || part.fadeOutMs > 0) {
+            audio += GainProcessor(Fade(part.lengthMs, part.fadeInMs, part.fadeOutMs))
         }
         val item = MediaItem.Builder()
-            .setUri(Uri.fromFile(File(layer.path)))
+            .setUri(Uri.fromFile(File(part.path)))
             .setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(layer.startMs)
-                    .setEndPositionMs(layer.startMs + lengthMs)
+                    .setStartPositionMs(part.startMs)
+                    .setEndPositionMs(part.endMs)
                     .build(),
             )
             .build()
         val builder = EditedMediaItem.Builder(item).setRemoveVideo(true)
         if (audio.isNotEmpty()) builder.setEffects(Effects(audio, emptyList()))
         sequence.addItem(builder.build())
-        cursorMs = layer.atMs + lengthMs
+        cursorMs = part.atMs + part.lengthMs
     }
-    // A track that starts with silence has to say that it carries sound.
     sequence.experimentalSetForceAudioTrack(true)
     return sequence.build()
 }
 
+/** One clip of the main sequence. [size] is null when only its sound is wanted. */
+private fun mainItem(clip: Clip, size: FrameSize?, muted: Boolean): EditedMediaItem {
+    val audio = mutableListOf<AudioProcessor>()
+    val video = mutableListOf<Effect>()
+    if (clip.speed != 1f) {
+        audio += SonicAudioProcessor().apply { setSpeed(clip.speed) }
+        video += SpeedChangeEffect(clip.speed)
+    }
+    val volume = if (muted) 0f else clip.volume
+    if (volume != 1f) audio += volumeProcessor(volume)
+    if (size != null) {
+        if (clip.crop != FULL_CROP) {
+            val c = clip.crop
+            video += Crop(2 * c.left - 1, 2 * c.right - 1, 1 - 2 * c.bottom, 1 - 2 * c.top)
+        }
+        if (clip.turns != 0 || clip.mirror) {
+            video += ScaleAndRotateTransformation.Builder()
+                .setScale(if (clip.mirror) -1f else 1f, 1f)
+                .setRotationDegrees(-90f * clip.turns) // Media3 turns counterclockwise
+                .build()
+        }
+        if (!clip.look.isPlain) {
+            val colors = glColorMatrix(lookMatrix(clip.look))
+            video += RgbMatrix { _, _ -> colors }
+        }
+        video += Presentation.createForWidthAndHeight(size.width, size.height, Presentation.LAYOUT_SCALE_TO_FIT)
+    }
+    val builder = EditedMediaItem.Builder(clip.toMediaItem())
+    if (clip.kind == ClipKind.Image) builder.setFrameRate(IMAGE_FRAME_RATE)
+    if (size == null) builder.setRemoveVideo(true)
+    if (audio.isNotEmpty() || video.isNotEmpty()) builder.setEffects(Effects(audio, video))
+    return builder.build()
+}
+
 /**
- * The timeline as a Media3 Composition: every clip trimmed, with its speed and volume, one after the other, and the
- * Music and Voice tracks mixed underneath.
- * [size] is the picture size every clip is fitted into (letterboxed when its shape differs); null for audio.
- * [overlays] are drawn over the finished picture, text and pictures with their drawing made for that size; [sounds]
- * are those of the videos among them.
+ * The export as Media3 takes it. When the bottom row is plain video and pictures from start to end it goes through as
+ * it is, and only the rows above and the fades are drawn over it. Otherwise everything is drawn onto [black], a black
+ * picture of the output's size. [size] is null for a timeline of nothing but sound.
+ *
+ * [withSound] holds the ids of the video clips that have any sound.
  */
 internal fun buildComposition(
     clips: List<Clip>,
     layers: List<AudioLayer>,
     size: FrameSize?,
-    overlays: List<Pair<Overlay, Bitmap?>> = emptyList(),
-    sounds: List<Heard> = emptyList(),
+    muted: Boolean = false,
+    withSound: Set<Long> = emptySet(),
+    black: File? = null,
 ): Composition {
-    val audioOnly = clips.isAudioOnly
-    val items = clips.map { clip ->
-        val audio = mutableListOf<AudioProcessor>()
-        val video = mutableListOf<Effect>()
-        if (clip.speed != 1f) {
-            audio += SonicAudioProcessor().apply { setSpeed(clip.speed) }
-            video += SpeedChangeEffect(clip.speed)
-        }
-        if (clip.volume != 1f) audio += volumeProcessor(clip.volume)
-        if (size != null) {
-            // In the order the preview does them; all before the fitting, so black bars stay black.
-            if (clip.crop != FULL_CROP) {
-                val c = clip.crop
-                video += Crop(2 * c.left - 1, 2 * c.right - 1, 1 - 2 * c.bottom, 1 - 2 * c.top)
-            }
-            if (clip.turns != 0 || clip.mirror) {
-                video += ScaleAndRotateTransformation.Builder()
-                    .setScale(if (clip.mirror) -1f else 1f, 1f)
-                    .setRotationDegrees(-90f * clip.turns) // Media3 turns counterclockwise
-                    .build()
-            }
-            if (!clip.look.isPlain) {
-                val colors = glColorMatrix(lookMatrix(clip.look))
-                video += RgbMatrix { _, _ -> colors }
-            }
-        }
-        if (size != null) video += Presentation.createForWidthAndHeight(size.width, size.height, Presentation.LAYOUT_SCALE_TO_FIT)
-
-        val builder = EditedMediaItem.Builder(clip.toMediaItem())
-        if (clip.kind == ClipKind.Image) builder.setFrameRate(IMAGE_FRAME_RATE)
-        if (audioOnly) builder.setRemoveVideo(true)
-        if (audio.isNotEmpty() || video.isNotEmpty()) builder.setEffects(Effects(audio, video))
-        builder.build()
-    }
-    val sequence = EditedMediaItemSequence.Builder(items)
-    // Pictures and silent videos get silence, so they can sit next to clips that have sound.
-    if (!audioOnly) sequence.experimentalSetForceAudioTrack(true)
-    val sequences = mutableListOf(sequence.build())
     val total = clips.totalMs()
+    val plain = size != null && clips.hasPlainBase()
+    val items = if (size == null) {
+        clips.map { mainItem(it, null, muted = false) }
+    } else if (plain) {
+        clips.filter { it.row == 0 }.sortedBy { it.atMs }.map { mainItem(it, size, muted) }
+    } else {
+        val base = Clip(0L, requireNotNull(black).path, "", total, 0L, total, kind = ClipKind.Image)
+        listOf(mainItem(base, size, muted = false))
+    }
+    val main = EditedMediaItemSequence.Builder(items)
+    if (size != null) main.experimentalSetForceAudioTrack(true)
+    val sequences = mutableListOf(main.build())
     Lane.entries.forEach { lane ->
         val heard = layers.heard(lane, total)
-        if (heard.isNotEmpty()) sequences += layerSequence(heard)
+        if (heard.isNotEmpty()) sequences += soundSequence(heard.map { it.part() })
     }
-    // Each sound of a video on top is a track of its own, as they may overlap.
-    sounds.forEach { sequences += layerSequence(listOf(it)) }
+    if (size != null && !muted) {
+        // The sound of the videos that are drawn: clips of one row never overlap, so each row is one sequence.
+        clips.filter { it.id in withSound && it.volume > 0f && !(plain && it.row == 0) }
+            .groupBy { it.row }
+            .forEach { (_, row) -> sequences += soundSequence(row.map { it.sound() }) }
+    }
     val composition = Composition.Builder(sequences)
     if (size != null) {
-        // These come after each clip's own effects, so they see the whole picture and the time on the timeline.
-        val tops: List<TextureOverlay> = overlays.mapNotNull { (overlay, picture) ->
-            when {
-                overlay.kind == OverlayKind.Video -> VideoOnTop(overlay, size.width)
-                picture != null -> PictureOnTop(overlay, picture, size.width)
-                else -> null
-            }
-        } + clips.fadings().map { FadeOnTop(it, size) } // the fades cover everything
-        // One effect takes only so many, hence the groups.
-        val effects: List<Effect> = tops.chunked(8).map { OverlayEffect(it) }
-        if (effects.isNotEmpty()) composition.setEffects(Effects(emptyList(), effects))
+        val fromRow = if (plain) 1 else 0
+        if (!plain || clips.any { it.row >= fromRow } || clips.fadings().isNotEmpty()) {
+            val overlay: List<TextureOverlay> = listOf(SceneOnTop(clips, size, fromRow))
+            composition.setEffects(Effects(emptyList(), listOf<Effect>(OverlayEffect(overlay))))
+        }
     }
     return composition.build()
 }
 
-// Places are fractions from the top left here, but run from -1 to 1 and upwards there; turning is the other way too.
-private fun placed(overlay: Overlay, alpha: Float): OverlaySettings = StaticOverlaySettings.Builder()
-    .setAlphaScale(alpha)
-    .setBackgroundFrameAnchor(overlay.x * 2 - 1, 1 - overlay.y * 2)
-    .setOverlayFrameAnchor(0f, 0f)
-    .setRotationDegrees(-overlay.rotation)
-    .build()
-
-/** A text or picture, visible only during its time. */
-private class PictureOnTop(private val overlay: Overlay, private val picture: Bitmap, frameWidth: Int) : BitmapOverlay() {
-    private val shown = placed(overlay, 1f)
-    private val hidden = placed(overlay, 0f)
-
-    /** The picture without the green screen, for the time before and after it. */
-    private val plain: Bitmap by lazy { renderOverlay(overlay.copy(keys = emptyList()), frameWidth) ?: picture }
+/** Everything from [fromRow] up and the fades, drawn as one picture over the whole frame. */
+private class SceneOnTop(private val clips: List<Clip>, private val size: FrameSize, private val fromRow: Int) : BitmapOverlay() {
+    private val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+    private val canvas = Canvas(bitmap)
+    private val fadings = clips.fadings()
+    private var scene: Scene? = null
 
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
-        val timeMs = presentationTimeUs / 1000
-        val partTime = overlay.keys.isNotEmpty() && overlay.isShownAt(timeMs) && !overlay.isKeyedAt(timeMs)
-        return if (partTime) plain else picture
-    }
-
-    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
-        if (overlay.isShownAt(presentationTimeUs / 1000)) shown else hidden
-}
-
-/** A video on top: the frame for each moment is decoded as the export reaches it. */
-private class VideoOnTop(private val overlay: Overlay, frameWidth: Int) : BitmapOverlay() {
-    private val width = even((overlay.size * frameWidth).roundToInt().coerceAtMost(4096))
-    private val shown = placed(overlay, 1f)
-    private val hidden = placed(overlay, 0f)
-    private val nothing = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
-    private var reader: FrameReader? = null
-
-    override fun getBitmap(presentationTimeUs: Long): Bitmap {
-        val timeMs = presentationTimeUs / 1000
-        if (!overlay.isShownAt(timeMs)) {
-            // Its time is over, so its decoder is given back for others to use.
-            if (timeMs >= overlay.endAtMs) close()
-            return nothing
-        }
         try {
-            val open = reader ?: FrameReader(overlay.path, overlay.keys, overlay.keyStrength).also { reader = it }
-            val sourceUs = (overlay.startMs + timeMs - overlay.atMs) * 1000
-            return open.frameAt(sourceUs, width, overlay.isKeyedAt(timeMs)) ?: nothing
+            val drawing = scene ?: Scene(size.width, size.height).also { scene = it }
+            bitmap.eraseColor(0)
+            drawing.render(canvas, clips, presentationTimeUs / 1000, fadings, fromRow)
         } catch (e: Exception) {
             throw VideoFrameProcessingException(e)
         }
-    }
-
-    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
-        if (overlay.isShownAt(presentationTimeUs / 1000)) shown else hidden
-
-    private fun close() {
-        reader?.close()
-        reader = null
+        return bitmap
     }
 
     override fun release() {
         super.release()
-        close()
+        scene?.close()
+        scene = null
     }
-}
-
-/** A plain color over the whole picture, coming and going. */
-private class FadeOnTop(private val fading: Fading, private val frame: FrameSize) : BitmapOverlay() {
-    private val color = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply { eraseColor(fading.color) }
-
-    override fun getBitmap(presentationTimeUs: Long): Bitmap = color
-
-    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = StaticOverlaySettings.Builder()
-        .setAlphaScale(fading.amountAt(presentationTimeUs / 1000))
-        .setScale(frame.width / 2f, frame.height / 2f)
-        .build()
 }
