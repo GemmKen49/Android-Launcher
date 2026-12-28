@@ -87,6 +87,7 @@ internal fun MediaPickerDialog(
                 ClipKind.Video -> VideoGrid(::number, ::toggle)
                 ClipKind.Image -> ImageGrid(::number, ::toggle)
                 ClipKind.Audio -> AudioList(::number, ::toggle)
+                ClipKind.Text -> Unit // words are typed in the editor, not picked
             }
         }
     }
