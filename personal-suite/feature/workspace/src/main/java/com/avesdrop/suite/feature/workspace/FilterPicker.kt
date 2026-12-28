@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import com.avesdrop.suite.core.design.FullScreenDialog
 
 /**
  * Every filter shown on [sample]. Tapping one puts it on top of those already chosen, and tapping it again takes it
