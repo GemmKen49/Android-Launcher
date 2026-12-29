@@ -82,6 +82,7 @@ internal fun PhotoEditorPage(
         path = current.path,
         recipe = current,
         onRecipe = { edit = it },
+        newPictureFile = { store.newDrawingFile() },
         onSaved = { output ->
             val message = if (output.overwritten) "Original replaced" else "Saved ${output.file.name}"
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()

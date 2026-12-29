@@ -129,6 +129,10 @@ internal fun EditorPage(
     var editing by remember { mutableStateOf<Clip?>(null) } // the clip being changed in a panel
     var editingWhich by remember { mutableStateOf(ItemEdit.Transform) }
     var pickOverlay by remember { mutableStateOf(false) }
+    var askBackground by remember { mutableStateOf(false) }
+    var pickBackground by remember { mutableStateOf<ClipKind?>(null) }
+    var newColor by remember { mutableStateOf(false) } // a color for a new background is being chosen
+    var recolor by remember { mutableStateOf<Long?>(null) } // the color background being given another
     var pickingColor by remember { mutableStateOf(false) } // tapping the picture picks the green screen color
     LaunchedEffect(editing?.id) { pickingColor = false }
     var overlayKind by remember { mutableStateOf(ClipKind.Video) }
@@ -227,7 +231,7 @@ internal fun EditorPage(
 
     // Any change to the clips: reload the preview and stay at the same place.
     LaunchedEffect(clips, project.muted) {
-        rowPlayers.load(clips)
+        rowPlayers.load(clips.played())
         timeMs = timeMs.coerceIn(0L, clips.totalMs())
         seekPreview(clips, timeMs)
     }
@@ -283,7 +287,10 @@ internal fun EditorPage(
     val underPlayhead = if (soundsFirst) {
         clips.filter { it.isSound && it.isShownAt(shownTime(clips, timeMs)) }.minByOrNull { it.row }
     } else {
-        clips.shownAt(shownTime(clips, timeMs)).firstOrNull()
+        // The background is under everything, so it is only the one meant when nothing else is there.
+        val there = clips.played().shownAt(shownTime(clips, timeMs))
+        val top = there.firstOrNull { !it.background } ?: there.firstOrNull()
+        clips.firstOrNull { it.id == top?.id }
     }
     val current = clips.firstOrNull { it.id == selectedClipId && (menu != Menu.Audio || it.isSound) } ?: underPlayhead
 
@@ -317,6 +324,49 @@ internal fun EditorPage(
         save(decodeProject(json).copy(clips = decodeProject(json).clips + clip), at)
         selectedClipId = clip.id
         menu = Menu.Edit
+    }
+
+    /** Puts a picture or video in the background row at the playhead, three seconds of it. */
+    fun addBackground(picked: Clip) {
+        if (clips.any { it.entire }) {
+            toast("The background already covers the entire video")
+            return
+        }
+        val end = if (picked.isStill) {
+            picked.endMs
+        } else {
+            min(picked.endMs, picked.startMs + (IMAGE_DEFAULT_MS * picked.speed).toLong())
+        }
+        val behind = picked.copy(endMs = end, background = true, row = BACKGROUND_ROW, scale = 1f)
+        val at = startFor(behind.timelineMs)
+        val now = decodeProject(json)
+        save(now.copy(clips = now.clips + behind.copy(atMs = at)), at)
+        selectedClipId = behind.id
+        menu = Menu.Edit
+    }
+
+    /** A picture of nothing but [color], which is what a color background is made of. */
+    fun colorPicture(color: Int): File {
+        val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(color)
+        val file = newDrawingFile()
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        return file
+    }
+
+    fun addColorBackground(color: Int) {
+        val solid = color or (0xFF shl 24)
+        scope.launch {
+            val file = withContext(Dispatchers.IO) { runCatching { colorPicture(solid) }.getOrNull() }
+            if (file == null) {
+                toast("Couldn't make that background")
+                return@launch
+            }
+            addBackground(
+                Clip(System.nanoTime(), file.path, "Color", IMAGE_MAX_MS, 0L, IMAGE_DEFAULT_MS, kind = ClipKind.Image, fill = solid),
+            )
+        }
     }
 
     fun updateClip(id: Long, change: (Clip) -> Clip) {
@@ -441,7 +491,7 @@ internal fun EditorPage(
         pause()
         editingWhich = which
         editing = clip
-        if (!clip.isShownAt(timeMs)) setTime(clip.atMs)
+        if (!clip.entire && !clip.isShownAt(timeMs)) setTime(clip.atMs)
     }
 
     /** A new text in a row of its own at the playhead; it is kept when the panel is applied. */
@@ -885,8 +935,8 @@ internal fun EditorPage(
     val snapPx = with(density) { 8.dp.toPx() }
     val canExport = clips.isNotEmpty() && transformer == null && !saving && !preparing && reversing == null && converting == null
     // The shape of the finished picture, for the preview.
-    val visual = clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Image) && !it.isDrawing }
-        .minWithOrNull(compareBy<Clip>({ it.row }, { it.atMs }))
+    val visual = clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Image) && !it.isDrawing && it.fill == 0 }
+        .minWithOrNull(compareBy<Clip>({ it.background }, { it.row }, { it.atMs }))
     val shape by produceState<FrameSize?>(null, visual?.path, visual?.crop, visual?.turns, project.ratio, project.canvas, audioOnly) {
         value = withContext(Dispatchers.IO) { outputSize(clips, project.ratio, 720, project.canvas) }
     }
@@ -948,7 +998,7 @@ internal fun EditorPage(
                         open != null -> clips.replacingOrAdding(open)
                         panel != null -> clips.map { if (it.id == panelClip) it.copy(look = draft) else it }
                         else -> clips
-                    }
+                    }.played()
                     if (ratio != null) {
                         Stage(
                             clips = shown,
@@ -958,11 +1008,17 @@ internal fun EditorPage(
                             selectedId = open?.id ?: selectedClipId.takeUnless { fullscreen },
                             onSelect = { if (editing == null && panel == null) selectClip(it) },
                             onChange = { changed ->
+                                // What is dragged may be one repeat of a background, so only its place is taken over.
+                                fun placed(clip: Clip) = if (clip.background) {
+                                    clip.copy(x = changed.x, y = changed.y, scale = changed.scale, rotation = changed.rotation)
+                                } else {
+                                    changed
+                                }
                                 val draftClip = editing
                                 if (draftClip != null) {
-                                    if (draftClip.id == changed.id) editing = changed
+                                    if (draftClip.id == changed.id) editing = placed(draftClip)
                                 } else {
-                                    updateClip(changed.id) { changed }
+                                    updateClip(changed.id) { placed(it) }
                                 }
                             },
                             modifier = Modifier.fillMaxSize(),
@@ -1038,10 +1094,11 @@ internal fun EditorPage(
                     clip = { id ->
                         selectClip(id)
                         val clip = clips.firstOrNull { it.id == id }
-                        if (clip != null && !clip.isShownAt(timeMs)) setTime(clip.atMs)
+                        if (clip != null && !clip.entire && !clip.isShownAt(timeMs)) setTime(clip.atMs)
                     },
                     addClip = { pick(sounds = menu == Menu.Audio) },
                     addSound = { pick(sounds = true) },
+                    addBackground = { askBackground = true },
                     sounds = {
                         selectedClipId = null
                         menu = if (menu == Menu.Audio) Menu.Root else Menu.Audio
@@ -1128,17 +1185,21 @@ internal fun EditorPage(
                     val picture = has
                     val filmed = clip?.kind == ClipKind.Video || clip?.kind == ClipKind.Image
                     val video = clip?.kind == ClipKind.Video
+                    // One that lasts the entire video has no place of its own on the timeline to cut or move.
+                    val free = has && clip?.entire != true
                     listOfNotNull(
                         if (clip?.kind == ClipKind.Text) Tool("Edit text", CoreR.drawable.ic_s_edit) { edit(clip, ItemEdit.Words) } else null,
                         if (clip?.isDrawing == true) Tool("Draw", CoreR.drawable.ic_s_edit) { draw(clip) } else null,
-                        Tool("Split", R.drawable.ic_ws_split, has) { split() },
-                        Tool("Cut before", R.drawable.ic_ws_cut_before, has) { cutBefore() },
-                        Tool("Cut after", R.drawable.ic_ws_cut_after, has) { cutAfter() },
-                        if (clip?.isStill == true) {
+                        if (clip != null && clip.fill != 0) Tool("Color", R.drawable.ic_ws_brush) { recolor = clip.id } else null,
+                        Tool("Split", R.drawable.ic_ws_split, free) { split() },
+                        Tool("Cut before", R.drawable.ic_ws_cut_before, free) { cutBefore() },
+                        Tool("Cut after", R.drawable.ic_ws_cut_after, free) { cutAfter() },
+                        if (clip != null && (clip.isStill || clip.background)) {
                             Tool("Length", R.drawable.ic_ws_length) { askLength = true }
                         } else {
-                            Tool("Speed", R.drawable.ic_ws_speed, has) { askSpeed = true }
+                            null
                         },
+                        if (clip?.isStill == true) null else Tool("Speed", R.drawable.ic_ws_speed, has) { askSpeed = true },
                         Tool("Volume", R.drawable.ic_ws_volume, has && clip?.isStill != true) { askVolume = true },
                         if (video) Tool("Equaliser", R.drawable.ic_ws_equalizer) { clip?.let { edit(it, ItemEdit.Sound) } } else null,
                         Tool("Size", R.drawable.ic_ws_resize, picture) { clip?.let { edit(it, ItemEdit.Transform) } },
@@ -1150,7 +1211,7 @@ internal fun EditorPage(
                             clip?.let { commit(clips.lowered(it.id)) }
                             selectedClipId = clip?.id
                         },
-                        Tool("Move here", R.drawable.ic_ws_move_here, picture) {
+                        Tool("Move here", R.drawable.ic_ws_move_here, free) {
                             clip?.let { commit(clips.movedTo(it.id, timeMs)) }
                             selectedClipId = clip?.id
                         },
@@ -1162,9 +1223,9 @@ internal fun EditorPage(
                         },
                         Tool("Rotate", R.drawable.ic_ws_rotate_right, picture) { clip?.let { c -> updateClip(c.id) { it.rotated() } } },
                         Tool("Mirror", R.drawable.ic_ws_mirror, picture) { clip?.let { c -> updateClip(c.id) { it.mirrored() } } },
-                        Tool("Duplicate", CoreR.drawable.ic_s_copy, has) { duplicateClip() },
+                        Tool("Duplicate", CoreR.drawable.ic_s_copy, free) { duplicateClip() },
                         Tool("Replace", R.drawable.ic_ws_replace, has && clip?.kind != ClipKind.Text && clip?.isDrawing != true) { replacing = clip?.id },
-                        Tool("Freeze", R.drawable.ic_ws_freeze, video) { freezeFrame() },
+                        Tool("Freeze", R.drawable.ic_ws_freeze, video && free) { freezeFrame() },
                         Tool("Reverse", R.drawable.ic_ws_reverse, video) { reverseClip() },
                         Tool("Extract audio", R.drawable.ic_ws_music, video) { extractSound() },
                         Tool("Delete", CoreR.drawable.ic_s_delete, has) { deleteClip() },
@@ -1185,6 +1246,7 @@ internal fun EditorPage(
                     if (audioOnly) null else Tool("Text", R.drawable.ic_ws_text) { newText() },
                     if (audioOnly) null else Tool("Draw", CoreR.drawable.ic_s_edit) { draw() },
                     if (audioOnly) null else Tool("Overlay", R.drawable.ic_ws_overlay) { pickOverlay = true },
+                    if (audioOnly) null else Tool("Background", R.drawable.ic_ws_background) { askBackground = true },
                     if (audioOnly) null else Tool("Aspect ratio", R.drawable.ic_ws_ratio, hasClip) { menu = Menu.Ratio },
                     if (audioOnly) {
                         null
@@ -1240,6 +1302,60 @@ internal fun EditorPage(
             onDismiss = { pickOverlay = false },
             single = "Add on top",
             kinds = listOf(ClipKind.Video, ClipKind.Image),
+        )
+    }
+
+    if (askBackground) {
+        AlertDialog(
+            onDismissRequest = { askBackground = false },
+            title = { Text("Background") },
+            text = {
+                Column {
+                    TextButton(onClick = { askBackground = false; newColor = true }) { Text("A color") }
+                    TextButton(onClick = { askBackground = false; pickBackground = ClipKind.Video }) { Text("An image or video") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { askBackground = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (newColor) {
+        ColorDialog(
+            initial = 0xFFFFFFFF.toInt(),
+            onPick = {
+                newColor = false
+                addColorBackground(it)
+            },
+            onDismiss = { newColor = false },
+        )
+    }
+
+    pickBackground?.let { kind ->
+        MediaPickerDialog(
+            kind = kind,
+            onKind = { pickBackground = it },
+            onPick = { picked ->
+                pickBackground = null
+                picked.firstOrNull()?.let { addBackground(it) }
+            },
+            onDismiss = { pickBackground = null },
+            single = "Add background",
+            kinds = listOf(ClipKind.Video, ClipKind.Image),
+        )
+    }
+
+    clips.firstOrNull { it.id == recolor }?.let { clip ->
+        ColorDialog(
+            initial = clip.fill,
+            onPick = { picked ->
+                recolor = null
+                val solid = picked or (0xFF shl 24)
+                scope.launch {
+                    val file = withContext(Dispatchers.IO) { runCatching { colorPicture(solid) }.getOrNull() }
+                    if (file == null) toast("Couldn't change the color") else updateClip(clip.id) { it.copy(path = file.path, fill = solid) }
+                }
+            },
+            onDismiss = { recolor = null },
         )
     }
 
@@ -1308,18 +1424,46 @@ internal fun EditorPage(
     }
 
     if (askLength && current != null) {
-        var seconds by remember(current.id) { mutableFloatStateOf(current.timelineMs / 1000f) }
+        val total = clips.totalMs()
+        val length = if (current.entire) total else current.timelineMs
+        var seconds by remember(current.id) { mutableFloatStateOf(length / 1000f) }
+        var entire by remember(current.id) { mutableStateOf(current.entire) }
+        // The row holds one clip at a time, so only a lone one can cover everything.
+        val alone = clips.none { it.background && it.id != current.id }
         AlertDialog(
             onDismissRequest = { askLength = false },
-            title = { Text("Show this picture for") },
+            title = { Text(if (current.background) "Length of the background" else "Show this picture for") },
             text = {
-                NumberField("Seconds", seconds, 0.5f..IMAGE_MAX_MS / 1000f, { seconds = it }, step = 0.5f, decimals = 1)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (current.background) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Entire video")
+                                Text(
+                                    when {
+                                        !alone -> "Delete the other backgrounds first"
+                                        current.isStill -> "Lasts as long as the video"
+                                        else -> "Lasts as long as the video, starting over if it is shorter"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            Switch(checked = entire, onCheckedChange = { entire = it }, enabled = alone)
+                        }
+                    }
+                    if (current.isStill && !entire) {
+                        NumberField("Seconds", seconds, 0.5f..IMAGE_MAX_MS / 1000f, { seconds = it }, step = 0.5f, decimals = 1)
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
                     askLength = false
-                    val length = (seconds * 10).roundToInt() * 100L
-                    updateClip(current.id) { it.copy(startMs = 0L, endMs = length) }
+                    val typed = (seconds * 10).roundToInt() * 100L
+                    updateClip(current.id) {
+                        val sized = if (it.isStill && !entire) it.copy(startMs = 0L, endMs = typed.coerceIn(MIN_CLIP_MS, IMAGE_MAX_MS)) else it
+                        sized.copy(entire = entire, atMs = if (entire) 0L else sized.atMs)
+                    }
                 }) { Text("Apply") }
             },
             dismissButton = { TextButton(onClick = { askLength = false }) { Text("Cancel") } },

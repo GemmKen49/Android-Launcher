@@ -145,6 +145,7 @@ internal fun EditRecipe.toJson(): String {
         val o = JSONObject().put("id", layer.id).put("strokes", strokesJson(layer.strokes))
         layer.note?.let { o.put("note", noteJson(it)) }
         layer.picture?.let { o.put("picture", pictureJson(it)) }
+        if (layer.background) o.put("background", true).put("fill", layer.fill)
         layerArray.put(o)
     }
     return JSONObject()
@@ -192,6 +193,8 @@ internal fun decodeRecipe(json: String): EditRecipe {
                 strokesOf(layer.optJSONArray("strokes")),
                 layer.optJSONObject("note")?.let { noteOf(it) },
                 layer.optJSONObject("picture")?.let { pictureOf(it) },
+                background = layer.optBoolean("background"),
+                fill = layer.optInt("fill"),
             )
         }
     }
@@ -385,30 +388,52 @@ internal fun drawLayers(
     area: RectF,
     pictures: (Picture) -> Bitmap?,
 ) {
-    for (layer in recipe.layers) {
-        // Each layer on a sheet of its own, so that its eraser takes nothing from what lies below.
-        val saved = canvas.saveLayer(area, null)
-        val note = layer.note
-        val picture = layer.picture
-        if (picture != null) {
-            val (u, v) = mapToDisplay(picture.x, picture.y, recipe.turns, recipe.flip)
-            val at = toPx(u, v)
-            canvas.translate(at.x, at.y)
-            canvas.rotate(picture.rotation)
-            canvas.scale(picture.size * unit, picture.size * unit)
-            drawPicture(canvas, picture, pictures(picture), layer.strokes)
-        } else if (note == null) {
-            drawStrokes(canvas, layer.strokes, recipe, toPx, unit)
-        } else {
-            val (u, v) = mapToDisplay(note.x, note.y, recipe.turns, recipe.flip)
-            val at = toPx(u, v)
-            canvas.translate(at.x, at.y)
-            canvas.rotate(note.rotation)
-            canvas.scale(note.size * unit, note.size * unit)
-            drawNote(canvas, note, layer.strokes)
-        }
-        canvas.restoreToCount(saved)
+    recipe.layers.filter { !it.background }.forEach { drawLayer(canvas, it, recipe, toPx, unit, area, pictures) }
+}
+
+/** Draws the background of [recipe], which lies under the photo; the arguments are those of [drawLayers]. */
+internal fun drawBackground(
+    canvas: Canvas,
+    recipe: EditRecipe,
+    toPx: (Float, Float) -> PointF,
+    unit: Float,
+    area: RectF,
+    pictures: (Picture) -> Bitmap?,
+) {
+    recipe.layers.filter { it.background }.forEach { drawLayer(canvas, it, recipe, toPx, unit, area, pictures) }
+}
+
+private fun drawLayer(
+    canvas: Canvas,
+    layer: Layer,
+    recipe: EditRecipe,
+    toPx: (Float, Float) -> PointF,
+    unit: Float,
+    area: RectF,
+    pictures: (Picture) -> Bitmap?,
+) {
+    // Each layer on a sheet of its own, so that its eraser takes nothing from what lies below.
+    val saved = canvas.saveLayer(area, null)
+    val note = layer.note
+    val picture = layer.picture
+    if (picture != null) {
+        val (u, v) = mapToDisplay(picture.x, picture.y, recipe.turns, recipe.flip)
+        val at = toPx(u, v)
+        canvas.translate(at.x, at.y)
+        canvas.rotate(picture.rotation)
+        canvas.scale(picture.size * unit, picture.size * unit)
+        drawPicture(canvas, picture, pictures(picture), layer.strokes)
+    } else if (note == null) {
+        drawStrokes(canvas, layer.strokes, recipe, toPx, unit)
+    } else {
+        val (u, v) = mapToDisplay(note.x, note.y, recipe.turns, recipe.flip)
+        val at = toPx(u, v)
+        canvas.translate(at.x, at.y)
+        canvas.rotate(note.rotation)
+        canvas.scale(note.size * unit, note.size * unit)
+        drawNote(canvas, note, layer.strokes)
     }
+    canvas.restoreToCount(saved)
 }
 
 /** Puts what was drawn on the photo itself on it and takes what was erased out. The canvas must be a sheet that can be see-through. */

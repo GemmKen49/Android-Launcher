@@ -79,6 +79,7 @@ internal class TimelineActions(
     val clip: (Long) -> Unit,
     val addClip: () -> Unit,
     val addSound: () -> Unit,
+    val addBackground: () -> Unit,
     val sounds: () -> Unit, // opens or closes the rows of sounds
     val mute: () -> Unit,
     val cover: () -> Unit,
@@ -117,14 +118,16 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
     val open = state.soundsOpen || audioOnly // the rows shown are those of the sounds
     val folded = open && !audioOnly // with the picture's rows folded away above them
     val sounds = clips.filter { it.isSound }
-    val shown = if (open) sounds else clips.filter { !it.isSound }
+    val backgrounds = clips.filter { it.background }
+    val shown = if (open) sounds else clips.filter { !it.isSound && !it.background }
     val rows = clips.rowCount(sound = open).coerceAtLeast(1)
     val rowHeight = if (rows == 1) TRACK_HEIGHT else ROW_HEIGHT
     val rowStep = rowHeight + ROW_GAP
     val rowsHeight = rowStep * minOf(rows, ROWS_SEEN)
     val rowsTop = if (folded) TRACK_TOP + SEEN_HEIGHT + ROW_GAP else TRACK_TOP
     val bottomRow = rowsTop + rowsHeight - rowStep // the lowest place of a row on screen
-    val soundTop = rowsTop + rowsHeight + 4.dp
+    val backTop = rowsTop + rowsHeight + 4.dp // the background's one row, under the picture's
+    val soundTop = if (open) backTop else backTop + SOUND_STEP
     val rowScroll = rememberScrollState()
     // The first row stays in view when rows come and go: it is the lowest of the picture's and the highest of the sounds'.
     // So does the row of the selected clip, which is followed when the clip is moved to another one.
@@ -245,7 +248,7 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
 
         // The picture's rows folded into one thin strip; a tap brings them back.
         if (folded) {
-            clips.filter { !it.isSound }.forEach { clip ->
+            clips.filter { !it.isSound && !it.background }.forEach { clip ->
                 val from = maxOf(xOf(clip.atMs), -tile)
                 val until = minOf(xOf(clip.endAtMs) - 2f, width + tile)
                 if (until > from) key("seen", clip.id) {
@@ -265,7 +268,7 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
         Box(Modifier.at(0f, rowsTop).width(maxWidth).height(rowsHeight).verticalScroll(rowScroll)) {
             Box(Modifier.width(this@BoxWithConstraints.maxWidth).height(rowStep * rows)) {
                 if (open && sounds.isEmpty() && total > 0) {
-                    AddAudio(xOf(0), xOf(total), width, tile, 0.dp) { latest.addSound() }
+                    AddBar("+  Add audio", xOf(0), xOf(total), width, tile, 0.dp) { latest.addSound() }
                 }
                 shown.forEach { clip ->
                     val left = xOf(clip.atMs)
@@ -391,10 +394,82 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
             }
         }
 
+        // The background: one row, so its clips are only ever moved along it.
+        if (!open && total > 0) {
+            if (backgrounds.isEmpty()) {
+                AddBar("+  Add background", xOf(0), xOf(total), width, tile, backTop) { latest.addBackground() }
+            } else {
+                val side = with(density) { SOUND_HEIGHT.toPx() }
+                backgrounds.forEach { clip ->
+                    val left = xOf(if (clip.entire) 0L else clip.atMs)
+                    val from = maxOf(left, -tile)
+                    val until = minOf(xOf(if (clip.entire) total else clip.endAtMs) - 2f, width + tile)
+                    if (until > from) key("back", clip.id) {
+                        val boxLeft by rememberUpdatedState(from)
+                        val movable by rememberUpdatedState(!clip.entire)
+                        Box(
+                            Modifier
+                                .at(from, backTop)
+                                .width(with(density) { (until - from).toDp() })
+                                .height(SOUND_HEIGHT)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable { latest.clip(clip.id) }
+                                .pointerInput(clip.id, movable) {
+                                    if (!movable) return@pointerInput
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { point ->
+                                            finger = boxLeft + point.x
+                                            latest.moveStart(clip.id)
+                                        },
+                                        onDragEnd = {
+                                            finger = null
+                                            latest.moveEnd()
+                                        },
+                                        onDragCancel = {
+                                            finger = null
+                                            latest.moveEnd()
+                                        },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            finger = finger?.plus(amount.x)
+                                            latest.moveBy(amount.x)
+                                        },
+                                    )
+                                },
+                        ) {
+                            val first = floor((from - left) / side).toInt()
+                            val last = ceil((until - left) / side).toInt()
+                            for (i in first until last) {
+                                key(i) {
+                                    val inside = ((i + 0.5f) * side / pxPerMs * clip.speed).toLong()
+                                    val time = if (clip.isStill) 0L else (clip.startMs + inside).coerceAtMost(clip.endMs)
+                                    Frame(clip.path, time, Modifier.at(left + i * side - from, 0.dp).size(SOUND_HEIGHT))
+                                }
+                            }
+                            Text(
+                                if (clip.entire) "Entire video" else timelineClock(clip.timelineMs),
+                                fontSize = 10.sp,
+                                color = Color.White,
+                                maxLines = 1,
+                                modifier = Modifier.padding(3.dp).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 3.dp),
+                            )
+                            if (clip.id == state.selectedClip) {
+                                Box(Modifier.matchParentSize().border(2.dp, Color.White, RoundedCornerShape(4.dp)))
+                            }
+                        }
+                    }
+                }
+                backgrounds.firstOrNull { it.id == state.selectedClip && !it.entire }?.let { clip ->
+                    handles(clip.id, clip.atMs, clip.endAtMs, backTop, SOUND_HEIGHT)
+                }
+            }
+        }
+
         // All sounds as one strip under the picture's rows; a tap opens them.
         if (!open && total > 0) {
             if (sounds.isEmpty()) {
-                AddAudio(xOf(0), xOf(total), width, tile, soundTop) { latest.addSound() }
+                AddBar("+  Add audio", xOf(0), xOf(total), width, tile, soundTop) { latest.addSound() }
             } else {
                 sounds.forEach { clip ->
                     val left = xOf(clip.atMs)
@@ -442,9 +517,9 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
     }
 }
 
-/** The bar from [left] to [right] pixels that offers to add a sound. */
+/** The bar from [left] to [right] pixels that offers to add a sound or a background. */
 @Composable
-private fun AddAudio(left: Float, right: Float, width: Float, tile: Float, top: Dp, onClick: () -> Unit) {
+private fun AddBar(label: String, left: Float, right: Float, width: Float, tile: Float, top: Dp, onClick: () -> Unit) {
     val from = maxOf(left, -tile)
     val until = minOf(right, width + tile)
     if (until <= from) return
@@ -459,7 +534,7 @@ private fun AddAudio(left: Float, right: Float, width: Float, tile: Float, top: 
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("+  Add audio", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }
 

@@ -183,8 +183,9 @@ internal fun renderStill(clips: List<Clip>, size: FrameSize, timeMs: Long): Bitm
     val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     canvas.drawColor(android.graphics.Color.BLACK)
-    val last = (clips.totalMs() - 40).coerceAtLeast(0L)
-    Scene(size.width, size.height).use { it.render(canvas, clips, timeMs.coerceIn(0L, last), clips.fadings()) }
+    val list = clips.played()
+    val last = (list.totalMs() - 40).coerceAtLeast(0L)
+    Scene(size.width, size.height).use { it.render(canvas, list, timeMs.coerceIn(0L, last), list.fadings()) }
     bitmap
 }.getOrNull()
 
@@ -245,8 +246,9 @@ internal fun writeGif(
     cancelled: () -> Boolean,
     progress: (Float) -> Unit,
 ) {
-    val total = clips.totalMs()
-    val fadings = clips.fadings()
+    val list = clips.played()
+    val total = list.totalMs()
+    val fadings = list.fadings()
     val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val pixels = IntArray(size.width * size.height)
@@ -262,7 +264,7 @@ internal fun writeGif(
             while (time < total) {
                 if (cancelled()) throw Cancelled()
                 bitmap.eraseColor(0)
-                scene.render(canvas, clips, time, fadings)
+                scene.render(canvas, list, time, fadings)
                 bitmap.getPixels(pixels, 0, size.width, 0, 0, size.width, size.height)
                 gif.add(pixels, delay)
                 time += GIF_FRAME_MS

@@ -57,7 +57,8 @@ internal data class Project(
 /** The picture standing for the project before its own has been drawn: the chosen one, or the first clip's. */
 internal fun Project.cover(): Pair<String, Long>? {
     if (coverImage && coverPath.isNotEmpty()) return coverPath to 0L
-    val first = clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Image) && !it.isDrawing }.minByOrNull { it.atMs } ?: return null
+    val first = clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Image) && !it.isDrawing && it.fill == 0 }
+        .minWithOrNull(compareBy<Clip>({ it.background }, { it.atMs })) ?: return null
     return first.path to if (first.isStill) 0L else first.startMs
 }
 

@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.workspace
 
+import kotlin.math.max
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
@@ -9,7 +10,8 @@ import kotlin.math.sin
 // Where things are on the timeline and in the frame. Nothing here touches Android, so it can be tested on its own.
 
 // Sounds and what is seen are two stacks of rows that have nothing to do with each other.
-internal fun Clip.overlaps(other: Clip): Boolean = isSound == other.isSound && atMs < other.endAtMs && other.atMs < endAtMs
+internal fun Clip.overlaps(other: Clip): Boolean =
+    isSound == other.isSound && background == other.background && atMs < other.endAtMs && other.atMs < endAtMs
 
 internal fun List<Clip>.rowCount(sound: Boolean = false): Int = (filter { it.isSound == sound }.maxOfOrNull { it.row } ?: -1) + 1
 
@@ -27,19 +29,20 @@ internal fun List<Clip>.following(clip: Clip): Clip? =
  */
 internal fun List<Clip>.settled(order: Map<Long, Float> = emptyMap()): List<Clip> {
     val placed = ArrayList<Clip>(size)
-    sortedWith(compareBy<Clip> { order[it.id] ?: it.row.toFloat() }.thenBy { it.atMs }).forEach { clip ->
+    val (behind, others) = inOneRow().partition { it.background }
+    others.sortedWith(compareBy<Clip> { order[it.id] ?: it.row.toFloat() }.thenBy { it.atMs }).forEach { clip ->
         val row = (placed.filter { it.overlaps(clip) }.maxOfOrNull { it.row } ?: -1) + 1
         placed.add(clip.copy(row = row))
     }
-    val rows = placed.associate { it.id to it.row }
-    return map { it.copy(row = rows.getValue(it.id)) }
+    val done = (behind + placed).associateBy { it.id }
+    return map { clip -> done.getValue(clip.id).let { clip.copy(row = it.row, atMs = it.atMs) } }
 }
 
 /**
  * Whether changes to this clip move what comes later, so that no hole is left and nothing is run into. What is seen
  * does; a sound only does when there is nothing to see, as otherwise it belongs to its moment of the picture.
  */
-private fun List<Clip>.ripples(clip: Clip): Boolean = !clip.isSound || all { it.isSound }
+private fun List<Clip>.ripples(clip: Clip): Boolean = !clip.background && (!clip.isSound || all { it.isSound })
 
 /** These clips one after another at the end of the bottom row of their stack in [existing]. */
 internal fun List<Clip>.appendedTo(existing: List<Clip>): List<Clip> {
@@ -54,8 +57,9 @@ internal fun List<Clip>.rowAbove(atMs: Long, lengthMs: Long, sound: Boolean = fa
 
 /** Moves what comes later in one stack up into [fromMs]..[untilMs], unless something of it is still there. */
 internal fun List<Clip>.closedGap(fromMs: Long, untilMs: Long, sound: Boolean = false): List<Clip> {
-    if (untilMs <= fromMs || any { it.isSound == sound && it.atMs < untilMs && it.endAtMs > fromMs }) return this
-    return map { if (it.isSound == sound && it.atMs >= untilMs) it.copy(atMs = it.atMs - (untilMs - fromMs)) else it }
+    fun moves(clip: Clip) = clip.isSound == sound && !clip.background
+    if (untilMs <= fromMs || any { moves(it) && it.atMs < untilMs && it.endAtMs > fromMs }) return this
+    return map { if (moves(it) && it.atMs >= untilMs) it.copy(atMs = it.atMs - (untilMs - fromMs)) else it }
 }
 
 /**
@@ -64,8 +68,16 @@ internal fun List<Clip>.closedGap(fromMs: Long, untilMs: Long, sound: Boolean = 
  */
 internal fun List<Clip>.resized(new: Clip): List<Clip> {
     val old = firstOrNull { it.id == new.id } ?: return this
-    if (!ripples(old)) return map { if (it.id == old.id) new.copy(atMs = new.atMs.coerceAtLeast(0L), row = old.row) else it }
-    val others = filter { it.id != new.id && it.isSound == old.isSound }
+    if (!ripples(old)) {
+        // A background can't be drawn back over the one before it.
+        val floor = if (!old.background || new.atMs >= old.atMs) {
+            0L
+        } else {
+            filter { it.background && it.id != old.id && it.endAtMs <= old.atMs }.maxOfOrNull { it.endAtMs } ?: 0L
+        }
+        return map { if (it.id == old.id) new.copy(atMs = new.atMs.coerceAtLeast(floor), row = old.row) else it }
+    }
+    val others = filter { it.id != new.id && it.isSound == old.isSound && !it.background }
     // Its start can't move back past the clip before it, or past the beginning.
     val floor = others.filter { it.row == old.row && it.endAtMs <= old.atMs }.maxOfOrNull { it.endAtMs } ?: 0L
     val placed = new.copy(atMs = if (new.atMs < old.atMs) maxOf(new.atMs, floor) else new.atMs, row = old.row)
@@ -74,7 +86,7 @@ internal fun List<Clip>.resized(new: Clip): List<Clip> {
     var result = map {
         when {
             it.id == placed.id -> placed
-            push > 0 && it.isSound == old.isSound && it.atMs >= old.endAtMs -> it.copy(atMs = it.atMs + push)
+            push > 0 && it.isSound == old.isSound && !it.background && it.atMs >= old.endAtMs -> it.copy(atMs = it.atMs + push)
             else -> it
         }
     }
@@ -128,7 +140,7 @@ internal fun List<Clip>.inserting(clip: Clip): List<Clip> {
     val moved = if (!taken) {
         this
     } else {
-        map { if (it.isSound == clip.isSound && it.atMs >= clip.atMs) it.copy(atMs = it.atMs + clip.timelineMs) else it }
+        map { if (it.isSound == clip.isSound && !it.background && it.atMs >= clip.atMs) it.copy(atMs = it.atMs + clip.timelineMs) else it }
     }
     return moved + clip
 }
@@ -186,7 +198,7 @@ internal fun List<Clip>.closingGaps(): List<Clip> {
     var end = 0L
     var taken = 0L // how much has been removed before the current clip
     val shift = HashMap<Long, Long>()
-    filter { it.isSound == sound }.sortedBy { it.atMs }.forEach { clip ->
+    filter { it.isSound == sound && !it.background }.sortedBy { it.atMs }.forEach { clip ->
         if (clip.atMs > end) taken += clip.atMs - end
         end = maxOf(end, clip.endAtMs)
         shift[clip.id] = taken
@@ -224,6 +236,7 @@ internal fun placed(clip: Clip, sourceWidth: Float, sourceHeight: Float, frameWi
     val down = if (turned) width else height
     val factor = when {
         clip.kind == ClipKind.Text -> 1f // drawn at its size already
+        clip.background -> clip.scale * max(frameWidth / across, frameHeight / down) // at 1 it covers the frame
         clip.byWidth -> clip.scale * frameWidth / across
         else -> clip.scale * min(frameWidth / across, frameHeight / down)
     }
@@ -258,6 +271,7 @@ internal fun sourcePoint(
  * each where it normally sits and solid all over. Anything else is drawn frame by frame onto black.
  */
 internal fun List<Clip>.hasPlainBase(moves: (Clip) -> Boolean = { false }): Boolean {
+    if (any { it.background }) return false // it has to be drawn below the first row
     var end = 0L
     filter { !it.isSound && it.row == 0 }.sortedBy { it.atMs }.forEach {
         if (it.kind != ClipKind.Video && it.kind != ClipKind.Image) return false

@@ -110,9 +110,13 @@ internal class RowPlayers(private val context: Context) {
     }
 
     // Rows of sounds count separately from rows of what is seen, so they are kept under numbers of their own.
-    private fun keyOf(clip: Clip) = if (clip.isSound) -(clip.row + 1) else clip.row
+    private fun keyOf(clip: Clip) = when {
+        clip.isSound -> -(clip.row + 1)
+        clip.background -> Int.MAX_VALUE
+        else -> clip.row
+    }
 
-    fun player(row: Int): ExoPlayer? = rows[row]?.player
+    fun player(clip: Clip): ExoPlayer? = rows[keyOf(clip)]?.player
 
     private fun content(clips: List<Clip>) = clips.map { listOf(it.path, it.startMs, it.endMs) }
 
@@ -325,7 +329,7 @@ internal fun Stage(
                     ClipItem(
                         clip = if (clip.id == pickId) shownClip.copy(keys = emptyList()) else shownClip,
                         viaView = viaView,
-                        player = players.player(clip.row),
+                        player = players.player(clip),
                         timeMs = timeMs,
                         playing = playing,
                         frameW = frameW,

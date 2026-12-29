@@ -133,6 +133,7 @@ internal fun replacement(old: Clip, new: Clip): Clip {
         atMs = old.atMs, row = old.row, x = old.x, y = old.y, scale = old.scale, byWidth = old.byWidth, rotation = old.rotation,
         keys = old.keys, keyStrength = old.keyStrength, keyFromMs = old.keyFromMs, keyToMs = old.keyToMs,
         fadeInMs = old.fadeInMs, fadeOutMs = old.fadeOutMs, eq = old.eq,
+        background = old.background, entire = old.entire,
     )
     return if (new.kind == ClipKind.Image) {
         kept.copy(startMs = 0L, endMs = old.timelineMs.coerceIn(MIN_CLIP_MS, IMAGE_MAX_MS))

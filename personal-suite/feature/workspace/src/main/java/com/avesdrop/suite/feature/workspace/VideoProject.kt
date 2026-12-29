@@ -63,6 +63,9 @@ internal data class Clip(
     val keyStrength: Int = KEY_STRENGTH,
     val keyFromMs: Long = 0L, // when the green screen starts, counted from the start of the clip
     val keyToMs: Long = 0L, // and when it stops; 0 is the end
+    val background: Boolean = false, // in the row under everything, filling the frame
+    val entire: Boolean = false, // a background that lasts as long as the video, whatever that comes to
+    val fill: Int = 0, // the color of a background that is nothing but one, whose [path] is a picture of it; else 0
 ) {
     /** How long this clip lasts on the timeline (a faster clip is shorter). */
     val timelineMs: Long get() = ((endMs - startMs) / speed).toLong()
@@ -126,9 +129,15 @@ internal fun List<Clip>.simpleCut(): SimpleCut? {
     return if (removedMiddle) SimpleCut(first.endMs, last.startMs, keepSelection = false) else null
 }
 
-/** How long the timeline is: to the end of what is seen, or with nothing to see, to the end of the last sound. */
+/**
+ * How long the timeline is: to the end of what is seen, or with nothing to see, to the end of the last sound. A
+ * background for the entire video follows that length and doesn't count, unless there is nothing else.
+ */
 internal fun List<Clip>.totalMs(): Long =
-    filter { !it.isSound }.maxOfOrNull { it.endAtMs } ?: maxOfOrNull { it.endAtMs } ?: 0L
+    filter { !it.isSound && !it.entire }.maxOfOrNull { it.endAtMs }
+        ?: filter { !it.entire }.maxOfOrNull { it.endAtMs }
+        ?: maxOfOrNull { it.endAtMs }
+        ?: 0L
 
 /** A sound and how much of it is heard: what runs past the end of the timeline is not. */
 internal data class Heard(val clip: Clip, val lengthMs: Long)
@@ -169,7 +178,8 @@ internal fun List<Clip>.encode(): String {
                 .put("fadeIn", c.fadeInMs).put("fadeOut", c.fadeOutMs)
                 .put("eq", JSONArray().also { array -> c.eq.forEach { array.put(it.toDouble()) } })
                 .put("keys", JSONArray(c.keys)).put("keyStrength", c.keyStrength)
-                .put("keyFrom", c.keyFromMs).put("keyTo", c.keyToMs),
+                .put("keyFrom", c.keyFromMs).put("keyTo", c.keyToMs)
+                .put("background", c.background).put("entire", c.entire).put("fill", c.fill),
         )
     }
     return array.toString()
@@ -206,6 +216,7 @@ internal fun decodeClips(json: String): List<Clip> = try {
             keys = o.optJSONArray("keys")?.let { keys -> List(keys.length()) { keys.getInt(it) } }.orEmpty(),
             keyStrength = o.optInt("keyStrength", KEY_STRENGTH),
             keyFromMs = o.optLong("keyFrom"), keyToMs = o.optLong("keyTo"),
+            background = o.optBoolean("background"), entire = o.optBoolean("entire"), fill = o.optInt("fill"),
         )
     }
 } catch (e: Exception) {

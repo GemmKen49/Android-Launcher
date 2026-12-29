@@ -268,8 +268,11 @@ private fun annotate(
     val region = recipe.canvasRegion(displayWidth.toFloat(), displayHeight.toFloat())
     val regionWidth = region.width.coerceAtLeast(0.0001f)
     val regionHeight = region.height.coerceAtLeast(0.0001f)
+    val behind = recipe.layers.any { it.background }
     val target = when {
         recipe.hasCanvas -> Bitmap.createBitmap(recipe.canvasWidth, recipe.canvasHeight, Bitmap.Config.ARGB_8888)
+        // The photo goes on top of its background, so it can't be what is drawn on.
+        behind -> Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
         bitmap.isMutable -> bitmap
         else -> requireNotNull(bitmap.copy(Bitmap.Config.ARGB_8888, true))
     }
@@ -277,12 +280,24 @@ private fun annotate(
     val scale = target.width / (regionWidth * displayWidth)
     val canvas = Canvas(target)
     val toPx = { u: Float, v: Float -> PointF((u - region.left) / regionWidth * target.width, (v - region.top) / regionHeight * target.height) }
-    if (recipe.hasCanvas) {
+    val unit = min(displayWidth, displayHeight) * scale
+    val area = RectF(0f, 0f, target.width.toFloat(), target.height.toFloat())
+    val loaded = HashMap<Picture, Bitmap?>()
+    val load = { picture: Picture ->
+        loaded.getOrPut(picture) {
+            requireNotNull(pictures(picture, (picture.size * unit / (picture.crop.right - picture.crop.left)).roundToInt())) {
+                "An image on the photo can't be read: ${File(picture.path).name}"
+            }
+        }
+    }
+    drawBackground(canvas, recipe, toPx, unit, area, load)
+    // The photo on a sheet of its own, so that what was erased from it shows the background.
+    val sheet = if (behind) canvas.saveLayer(area, null) else -1
+    if (recipe.hasCanvas || behind) {
         val from = toPx(recipe.crop.left, recipe.crop.top)
         val to = toPx(recipe.crop.right, recipe.crop.bottom)
         canvas.drawBitmap(bitmap, null, RectF(from.x, from.y, to.x, to.y), Paint(Paint.FILTER_BITMAP_FLAG))
     }
-    val unit = min(displayWidth, displayHeight) * scale
     // Or a PNG would lose what is see-through.
     if (recipe.erased.any { it.erase } || recipe.hasCanvas) target.setHasAlpha(true)
     if (recipe.erased.isNotEmpty()) {
@@ -294,14 +309,8 @@ private fun annotate(
         erasePhoto(canvas, recipe, toPx, unit)
         canvas.restoreToCount(saved)
     }
-    val loaded = HashMap<Picture, Bitmap?>()
-    drawLayers(canvas, recipe, toPx, unit, RectF(0f, 0f, target.width.toFloat(), target.height.toFloat())) { picture ->
-        loaded.getOrPut(picture) {
-            requireNotNull(pictures(picture, (picture.size * unit / (picture.crop.right - picture.crop.left)).roundToInt())) {
-                "An image on the photo can't be read: ${File(picture.path).name}"
-            }
-        }
-    }
+    if (behind) canvas.restoreToCount(sheet)
+    drawLayers(canvas, recipe, toPx, unit, area, load)
     loaded.values.forEach { it?.recycle() }
     return target
 }

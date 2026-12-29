@@ -401,6 +401,7 @@ internal fun EditorScreen(
     onClose: () -> Unit,
     onLibraryChanged: () -> Unit,
     onBusy: (Boolean) -> Unit,
+    newPictureFile: () -> File,
     modifier: Modifier = Modifier,
 ) {
     var loadFailed by remember(path) { mutableStateOf(false) }
@@ -411,7 +412,7 @@ internal fun EditorScreen(
     Box(modifier.fillMaxSize()) {
         val loaded = preview
         when {
-            loaded != null -> EditorBody(path, loaded, recipe, onRecipe, onSaved, onClose, onLibraryChanged, onBusy)
+            loaded != null -> EditorBody(path, loaded, recipe, onRecipe, onSaved, onClose, onLibraryChanged, onBusy, newPictureFile)
             loadFailed -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("This photo can't be opened for editing.")
                 TextButton(onClick = onClose) { Text("Close") }
@@ -431,12 +432,14 @@ private fun EditorBody(
     onClose: () -> Unit,
     onLibraryChanged: () -> Unit,
     onBusy: (Boolean) -> Unit,
+    newPictureFile: () -> File,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // Gesture code outlives recompositions, so it reads the recipe and callback through State.
     val latest by rememberUpdatedState(recipe)
-    val latestOnRecipe by rememberUpdatedState(onRecipe)
+    val send by rememberUpdatedState(onRecipe)
+    fun latestOnRecipe(next: EditRecipe) = send(next.keepingBackground(latest, preview.fullWidth, preview.fullHeight))
 
     fun shownWidth(turns: Int) = if (turns % 2 != 0) preview.fullHeight else preview.fullWidth
     fun shownHeight(turns: Int) = if (turns % 2 != 0) preview.fullWidth else preview.fullHeight
@@ -473,6 +476,9 @@ private fun EditorBody(
     var eraseMode by remember { mutableStateOf(EraseMode.Layer) }
     var eraserSize by remember { mutableFloatStateOf(0.04f) }
     var selected by remember { mutableStateOf(PHOTO_LAYER) }
+    var askBackground by remember { mutableStateOf(false) }
+    var pickingBackground by remember { mutableStateOf(false) } // an image for it is being chosen
+    var coloring by remember { mutableStateOf<Int?>(null) } // the color picker for it is open, starting at this color
     var currentStroke by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     val brushPreview = remember { BrushPreview() }
     var finger by remember { mutableStateOf<Offset?>(null) }
@@ -507,11 +513,11 @@ private fun EditorBody(
     val canRedo = steps >= 0 && history.canRedo && recipe == history.current
     fun undo() {
         history.record(latest)
-        latestOnRecipe(history.undo())
+        send(history.undo())
         steps++
     }
     fun redo() {
-        latestOnRecipe(history.redo())
+        send(history.redo())
         steps++
     }
 
@@ -609,9 +615,12 @@ private fun EditorBody(
     )
 
     /** The top layer under [point]: a text or an image, or the photo, or nothing. */
-    fun layerAt(point: Offset, reach: Float): Long? =
-        latest.layers.lastOrNull { layer -> boxOf(latest, layer)?.let { contains(it, point, reach) } == true }?.id
+    fun layerAt(point: Offset, reach: Float): Long? {
+        fun under(layer: Layer) = boxOf(latest, layer)?.let { contains(it, point, reach) } == true
+        return latest.layers.lastOrNull { !it.background && under(it) }?.id
             ?: PHOTO_LAYER.takeIf { contains(photoBox(latest), point, 0f) }
+            ?: latest.layers.firstOrNull { it.background && under(it) }?.id
+    }
 
     fun knobAt(box: ViewBox, up: Boolean): Offset {
         val (x, y) = turned(box.half.width, if (up) -box.half.height else box.half.height, box.rotation)
@@ -692,6 +701,49 @@ private fun EditorBody(
             latestOnRecipe(r.copy(layers = r.layers + Layer(id, picture = Picture(file, x, y, size, ratio, frame = frame))))
             selected = id
             tool = EditTool.Layers
+        }
+    }
+
+    /** Puts [file] under the photo, just covering what gets exported. [fill] is its color when it is only that. */
+    fun setBackground(file: String, fill: Int) {
+        scope.launch {
+            val probe = Picture(file, 0f, 0f, 1f, 1f)
+            val bitmap = withContext(Dispatchers.IO) { decodePicture(probe, 2048) }
+            if (bitmap == null) {
+                Toast.makeText(context, "That image can't be opened", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            pictures[pictureKey(probe)] = bitmap
+            val r = latest
+            val width = shownWidth(r.turns).toFloat()
+            val height = shownHeight(r.turns).toFloat()
+            val region = r.canvasRegion(width, height)
+            val ratio = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)
+            val wide = max(region.width * width, region.height * height * ratio)
+            val (x, y) = mapToSource(region.left + region.width / 2f, region.top + region.height / 2f, r.turns, r.flip)
+            val id = r.layers.firstOrNull { it.background }?.id ?: r.layers.nextId()
+            val picture = Picture(file, x, y, wide / min(width, height), ratio)
+            latestOnRecipe(r.copy(layers = r.layers.withBackground(Layer(id, picture = picture, fill = fill))))
+            selected = id
+            tool = EditTool.Layers
+        }
+    }
+
+    fun setBackgroundColor(color: Int) {
+        val solid = color or (0xFF shl 24)
+        scope.launch {
+            val file = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(solid)
+                    newPictureFile().also { made -> made.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+                }.getOrNull()
+            }
+            if (file == null) {
+                Toast.makeText(context, "Couldn't make that background", Toast.LENGTH_SHORT).show()
+            } else {
+                setBackground(file.path, solid)
+            }
         }
     }
 
@@ -835,6 +887,8 @@ private fun EditorBody(
                                             target = layerAt(point, reach)
                                             // Without a canvas the photo stays put, and dragging it moves the view.
                                             if (target == PHOTO_LAYER && (!latest.hasCanvas || mode == EditTool.Text)) target = null
+                                            // The background is moved only once it is selected, or it would get in the way of the view.
+                                            if (target != selected && latest.layers.any { it.background && it.id == target }) target = null
                                         }
                                         target?.let { selected = it }
                                         gesturing = true
@@ -975,6 +1029,13 @@ private fun EditorBody(
                         val area = RectF(bnd.left, bnd.top, bnd.right, bnd.bottom)
                         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
                         if (drawn.hasAdjustments) paint.colorFilter = ColorMatrixColorFilter(lookMatrix(drawn.look))
+                        if (!cropping) {
+                            // The background reaches no further than what gets exported.
+                            val behind = native.save()
+                            native.clipRect(out.left, out.top, out.right, out.bottom)
+                            drawBackground(native, drawn, toPx, unit, all) { pictures[pictureKey(it)] }
+                            native.restoreToCount(behind)
+                        }
                         val saved = native.saveLayer(all, null)
                         val clipped = native.save()
                         native.clipRect(kept.left, kept.top, kept.right, kept.bottom)
@@ -1048,7 +1109,10 @@ private fun EditorBody(
                 @Composable
                 fun layerList() {
                     LayerRows(
-                        layers = recipe.layers,
+                        layers = recipe.layers.filter { !it.background },
+                        background = recipe.layers.firstOrNull { it.background },
+                        onAddBackground = { askBackground = true },
+                        onChangeBackground = { layer -> if (layer.fill != 0) coloring = layer.fill else pickingBackground = true },
                         selected = selected,
                         onSelect = { selected = it },
                         onReword = {
@@ -1259,6 +1323,39 @@ private fun EditorBody(
             onDismiss = { pickingFilter = false },
         )
     }
+    if (askBackground) {
+        AlertDialog(
+            onDismissRequest = { askBackground = false },
+            title = { Text("Background") },
+            text = {
+                Column {
+                    TextButton(onClick = { askBackground = false; coloring = 0xFFFFFFFF.toInt() }) { Text("A color") }
+                    TextButton(onClick = { askBackground = false; pickingBackground = true }) { Text("An image") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { askBackground = false }) { Text("Cancel") } },
+        )
+    }
+    coloring?.let { start ->
+        ColorDialog(
+            initial = start,
+            onPick = {
+                coloring = null
+                setBackgroundColor(it)
+            },
+            onDismiss = { coloring = null },
+        )
+    }
+    if (pickingBackground) {
+        PhotoPickerDialog(
+            title = "Add background",
+            onPick = { file ->
+                pickingBackground = false
+                setBackground(file, 0)
+            },
+            onDismiss = { pickingBackground = false },
+        )
+    }
     if (addingPicture) {
         PhotoPickerDialog(
             title = "Add overlay",
@@ -1436,6 +1533,9 @@ private fun WordsDialog(title: String, initial: String, onConfirm: (String) -> U
 @Composable
 private fun LayerRows(
     layers: List<Layer>,
+    background: Layer?,
+    onAddBackground: () -> Unit,
+    onChangeBackground: (Layer) -> Unit,
     selected: Long,
     onSelect: (Long) -> Unit,
     onReword: (Long) -> Unit,
@@ -1570,7 +1670,36 @@ private fun LayerRows(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(painterResource(R.drawable.ic_ws_photo), contentDescription = null)
-            Text("Photo (always at the bottom)", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
+            Text("Photo", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
+        }
+        if (background == null) {
+            TextButton(onClick = onAddBackground) { Text("+ Add background") }
+        } else {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .clip(base)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(2.dp, if (selected == background.id) MaterialTheme.colorScheme.primary else Color.Transparent, base)
+                    .clickable { onSelect(background.id) }
+                    .padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(painterResource(R.drawable.ic_ws_background), contentDescription = null)
+                Text(
+                    if (background.fill != 0) "Background color" else "Background image",
+                    Modifier.weight(1f).padding(horizontal = 12.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(onClick = { onChangeBackground(background) }) {
+                    Icon(painterResource(R.drawable.ic_ws_replace), contentDescription = "Change the background")
+                }
+                IconButton(onClick = { onDelete(background.id) }) {
+                    Icon(painterResource(CoreR.drawable.ic_s_delete), contentDescription = "Delete the background")
+                }
+            }
         }
     }
 }

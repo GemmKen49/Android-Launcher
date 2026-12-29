@@ -36,3 +36,31 @@ internal fun EditRecipe.canvasRegion(width: Float, height: Float): Region {
         (middleY + regionHeight / 2f) / height,
     )
 }
+
+/**
+ * A background belongs to what is exported, not to the photo. When that part changes (a crop, a turn, another canvas,
+ * the photo moved on it) from [before], the background keeps its place and size in it. The photo is [fullWidth] x
+ * [fullHeight] pixels, upright.
+ */
+internal fun EditRecipe.keepingBackground(before: EditRecipe, fullWidth: Int, fullHeight: Int): EditRecipe {
+    val layer = layers.firstOrNull { it.background } ?: return this
+    val picture = layer.picture ?: return this
+    // One that was just added or changed is where it was put.
+    if (before.layers.firstOrNull { it.background }?.picture != picture) return this
+    fun shown(recipe: EditRecipe): Pair<Float, Float> =
+        if (recipe.turns % 2 != 0) fullHeight.toFloat() to fullWidth.toFloat() else fullWidth.toFloat() to fullHeight.toFloat()
+    val (oldWidth, oldHeight) = shown(before)
+    val (width, height) = shown(this)
+    val old = before.canvasRegion(oldWidth, oldHeight)
+    val new = canvasRegion(width, height)
+    if (old == new && turns == before.turns && flip == before.flip) return this
+    // The width that would just cover a region, in photo pixels.
+    fun cover(region: Region, w: Float, h: Float) = maxOf(region.width * w, region.height * h * picture.shownRatio)
+    val (u, v) = mapToDisplay(picture.x, picture.y, before.turns, before.flip)
+    val across = (u - old.left) / old.width
+    val down = (v - old.top) / old.height
+    val part = picture.size * minOf(oldWidth, oldHeight) / cover(old, oldWidth, oldHeight)
+    val (x, y) = mapToSource(new.left + across * new.width, new.top + down * new.height, turns, flip)
+    val moved = picture.copy(x = x, y = y, size = part * cover(new, width, height) / minOf(width, height))
+    return copy(layers = layers.updated(layer.id) { it.copy(picture = moved) })
+}

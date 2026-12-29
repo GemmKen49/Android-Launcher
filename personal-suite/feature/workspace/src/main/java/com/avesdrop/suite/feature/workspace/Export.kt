@@ -76,8 +76,9 @@ internal fun outputSize(clips: List<Clip>, ratio: String, resolution: Int, canva
     if (canvas != null) return canvas
     val parts = ratio.split(':').mapNotNull { it.toIntOrNull() }
     if (parts.size == 2) return frameSize(parts[0], parts[1], resolution)
-    val first = clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Image) && !it.isDrawing }
-        .minWithOrNull(compareBy<Clip>({ it.row }, { it.atMs }))
+    // A background only sets the shape when there is no other picture; a plain color has none to give.
+    val first = clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Image) && !it.isDrawing && it.fill == 0 }
+        .minWithOrNull(compareBy<Clip>({ it.background }, { it.row }, { it.atMs }))
         ?: return frameSize(16, 9, resolution) // nothing but words
     val source = pictureSize(first) ?: return null
     val (width, height) = shownSize(source.width.toFloat(), source.height.toFloat(), first)
@@ -204,8 +205,9 @@ internal fun buildComposition(
     withSound: Set<Long> = emptySet(),
     black: File? = null,
 ): Composition {
-    val total = clips.totalMs()
-    val seen = clips.filter { !it.isSound }
+    val all = clips.played()
+    val total = all.totalMs()
+    val seen = all.filter { !it.isSound }
     val plain = size != null && seen.hasPlainBase { it.kind == ClipKind.Image && isAnimated(it.path) }
     val sequences = mutableListOf<EditedMediaItemSequence>()
     if (size != null) {
@@ -218,7 +220,7 @@ internal fun buildComposition(
         sequences += EditedMediaItemSequence.Builder(items).experimentalSetForceAudioTrack(true).build()
     }
     // Clips of one row never overlap, so each row of sounds, and of videos, is one sequence; all are heard together.
-    clips.heard().groupBy { it.clip.row }.forEach { (_, row) -> sequences += soundSequence(row.map { it.part() }) }
+    all.heard().groupBy { it.clip.row }.forEach { (_, row) -> sequences += soundSequence(row.map { it.part() }) }
     if (!muted) {
         seen.filter { it.id in withSound && it.volume > 0f && !(plain && it.row == 0) }
             .groupBy { it.row }
@@ -226,7 +228,7 @@ internal fun buildComposition(
     }
     val composition = Composition.Builder(sequences)
     if (size != null) {
-        val fromRow = if (plain) 1 else 0
+        val fromRow = if (plain) 1 else BACKGROUND_ROW
         if (!plain || seen.any { it.row >= fromRow } || seen.fadings().isNotEmpty()) {
             val overlay: List<TextureOverlay> = listOf(SceneOnTop(seen, size, fromRow))
             composition.setEffects(Effects(emptyList(), listOf<Effect>(OverlayEffect(overlay))))

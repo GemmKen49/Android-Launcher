@@ -87,8 +87,11 @@ internal data class Picture(
     }
 }
 
+/** The list with [layer] as the background, in place of any there was. */
+internal fun List<Layer>.withBackground(layer: Layer): List<Layer> = listOf(layer.copy(background = true)) + filter { !it.background }
+
 /**
- * One row above the photo: a drawing, a text when [note] is set, or an image when [picture] is. The [strokes] of a
+ * One row above (or, the background, below) the photo: a drawing, a text when [note] is set, or an image when [picture] is. The [strokes] of a
  * text or an image are what was drawn on it and erased from it.
  */
 internal data class Layer(
@@ -96,6 +99,8 @@ internal data class Layer(
     val strokes: List<InkStroke> = emptyList(),
     val note: TextNote? = null,
     val picture: Picture? = null,
+    val background: Boolean = false, // an image or a color under the photo; there is one at most, first in the list
+    val fill: Int = 0, // the color of a background that is nothing but one, whose picture is a file of it
 ) {
     val isDrawing: Boolean get() = note == null && picture == null
 }
