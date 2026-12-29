@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -93,7 +94,10 @@ internal fun DrawingDialog(
     var current by remember { mutableStateOf(emptyList<Pair<Float, Float>>()) }
     var erasing by remember { mutableStateOf(false) }
     var color by remember { mutableIntStateOf(0xFFE53935.toInt()) }
-    var width by remember { mutableFloatStateOf(0.015f) } // of the frame's width
+    var brushWidth by remember { mutableFloatStateOf(0.015f) } // of the frame's width, as is the eraser's
+    var eraserWidth by remember { mutableFloatStateOf(0.05f) }
+    val preview = remember { BrushPreview() }
+    var finger by remember { mutableStateOf<Offset?>(null) }
     var opacity by remember { mutableFloatStateOf(1f) }
     var saving by remember { mutableStateOf(false) }
     var viewWidth by remember { mutableFloatStateOf(0f) }
@@ -104,7 +108,8 @@ internal fun DrawingDialog(
 
     fun inkColor() = (color and 0xFFFFFF) or ((opacity * 255).roundToInt().coerceIn(0, 255) shl 24)
 
-    fun stroke(points: List<Pair<Float, Float>>) = InkStroke(inkColor(), width, points, erasing)
+    fun stroke(points: List<Pair<Float, Float>>) =
+        InkStroke(inkColor(), if (erasing) eraserWidth else brushWidth, points, erasing)
 
     fun finish() {
         val now = ready ?: return
@@ -164,7 +169,9 @@ internal fun DrawingDialog(
             if (now == null) {
                 CircularProgressIndicator()
             } else {
-                Box(Modifier.aspectRatio(now.frame.width.toFloat() / now.frame.height).clipToBounds()) {
+                Box(
+                    Modifier.aspectRatio(now.frame.width.toFloat() / now.frame.height).clipToBounds().trackFinger { finger = it },
+                ) {
                     now.behind?.let { Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize()) }
                     Canvas(
                         Modifier.fillMaxSize().pointerInput(Unit) {
@@ -197,6 +204,10 @@ internal fun DrawingDialog(
                             native.restoreToCount(saved)
                         }
                     }
+                    BrushOverlay(
+                        preview, finger, (if (erasing) eraserWidth else brushWidth) * viewWidth,
+                        if (erasing) null else Color(inkColor()),
+                    )
                 }
             }
         }
@@ -205,11 +216,18 @@ internal fun DrawingDialog(
                 FilterChip(selected = !erasing, onClick = { erasing = false }, label = { Text("Brush") })
                 FilterChip(selected = erasing, onClick = { erasing = true }, label = { Text("Eraser") })
             }
-            BrushDot(width * viewWidth, if (erasing) MaterialTheme.colorScheme.onSurface else Color(inkColor()), filled = !erasing)
-            SliderField("Size", width, 0.002f..0.12f, { width = it }, shownAs = 1000f)
-            if (!erasing) {
-                ColorButton("Brush color", color) { color = it }
-                SliderField("Opacity", opacity, 0.05f..1f, { opacity = it })
+            if (erasing) {
+                SliderField(
+                    "Size", eraserWidth, 0.002f..0.2f, { eraserWidth = it; preview.changed() },
+                    shownAs = 1000f, onHeld = { preview.held = it },
+                )
+            } else {
+                SliderField(
+                    "Size", brushWidth, 0.002f..0.12f, { brushWidth = it; preview.changed() },
+                    shownAs = 1000f, onHeld = { preview.held = it },
+                )
+                ColorButton("Brush color", color) { color = it; preview.changed() }
+                SliderField("Opacity", opacity, 0.05f..1f, { opacity = it; preview.changed() }, onHeld = { preview.held = it })
             }
         }
     }

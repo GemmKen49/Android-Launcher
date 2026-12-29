@@ -56,6 +56,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -78,11 +82,24 @@ private const val DRIFT_MS = 300L
  * that one follows the other smoothly. The editor's own clock leads; [sync] keeps the players with it.
  */
 internal class RowPlayers(private val context: Context) {
-    private class Row(val player: ExoPlayer) {
+    private class Row(val player: ExoPlayer, val equalizer: EqualizerProcessor) {
         var clips: List<Clip> = emptyList()
     }
 
     private val rows = mutableMapOf<Int, Row>()
+
+    /** Equaliser gains being tried out for one clip, by its id, in place of those it has. */
+    var tried: Pair<Long, List<Float>>? = null
+
+    /** Players whose sound goes through [equalizer]. */
+    private class Renderers(context: Context, private val equalizer: EqualizerProcessor) : DefaultRenderersFactory(context) {
+        override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+            DefaultAudioSink.Builder(context)
+                .setAudioProcessors(arrayOf<AudioProcessor>(equalizer))
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .build()
+    }
 
     // Rows of sounds count separately from rows of what is seen, so they are kept under numbers of their own.
     private fun keyOf(clip: Clip) = if (clip.isSound) -(clip.row + 1) else clip.row
@@ -97,12 +114,13 @@ internal class RowPlayers(private val context: Context) {
         wanted.forEach { (index, list) ->
             val sorted = list.sortedBy { it.atMs }
             val row = rows.getOrPut(index) {
-                val player = ExoPlayer.Builder(context).build()
+                val equalizer = EqualizerProcessor()
+                val player = ExoPlayer.Builder(context, Renderers(context, equalizer)).build()
                 if (index < 0) {
                     player.trackSelectionParameters =
                         player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
                 }
-                Row(player)
+                Row(player, equalizer)
             }
             val changed = content(row.clips) != content(sorted)
             row.clips = sorted
@@ -126,6 +144,7 @@ internal class RowPlayers(private val context: Context) {
                 return@forEach
             }
             val clip = row.clips[index]
+            row.equalizer.gains = tried?.takeIf { it.first == clip.id }?.second ?: clip.eq
             val offset = ((timeMs - clip.atMs) * clip.speed).toLong()
             if (player.playbackParameters.speed != clip.speed) player.playbackParameters = PlaybackParameters(clip.speed)
             val volume = if (clip.isSound) {

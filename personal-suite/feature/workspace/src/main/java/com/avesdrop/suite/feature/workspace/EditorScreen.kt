@@ -422,6 +422,8 @@ private fun EditorBody(
     var eraserSize by remember { mutableFloatStateOf(0.04f) }
     var selected by remember { mutableStateOf(-1L) }
     var currentStroke by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+    val brushPreview = remember { BrushPreview() }
+    var finger by remember { mutableStateOf<Offset?>(null) }
     var adding by remember { mutableStateOf(false) } // the dialog for a new text
     var rewording by remember { mutableStateOf<Long?>(null) }
     var pickingFilter by remember { mutableStateOf(false) }
@@ -617,6 +619,7 @@ private fun EditorBody(
                     .fillMaxSize()
                     .background(Color.Black)
                     .clipToBounds()
+                    .trackFinger { finger = it }
                     .onSizeChanged {
                         state.viewW = it.width.toFloat()
                         state.viewH = it.height.toFloat()
@@ -800,6 +803,13 @@ private fun EditorBody(
                         for (i in corners.indices) drawLine(Color.White, corners[i], corners[(i + 1) % 4], 1.dp.toPx())
                     }
                 }
+                if ((tool == EditTool.Draw || tool == EditTool.Erase) && !comparing) {
+                    val side = min(state.bounds.width, state.bounds.height)
+                    BrushOverlay(
+                        brushPreview, finger, (if (tool == EditTool.Draw) brushSize else eraserSize) * side,
+                        if (tool == EditTool.Draw) Color(brushColor).copy(alpha = brushOpacity) else null,
+                    )
+                }
                 val note = if (tool == EditTool.Layers && !comparing) recipe.layers.firstOrNull { it.id == selected }?.note else null
                 if (note != null && state.viewW > 0f) {
                     val (center, half) = boxOf(recipe, note)
@@ -811,8 +821,6 @@ private fun EditorBody(
         }
 
         // ---- the options of the chosen tool ----
-        // How long the photo's shorter side is on screen, for showing the brush at its real size.
-        val onScreenSide = state.bounds.let { min(it.width, it.height) }
         key(tool) {
             Column(
                 Modifier.fillMaxWidth().height(panelHeight).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
@@ -889,10 +897,15 @@ private fun EditorBody(
                         ) { Text("Reset colors") }
                     }
                     EditTool.Draw -> {
-                        ColorButton("Color", brushColor) { brushColor = it }
-                        SliderField("Size", brushSize, 0.003f..0.08f, { brushSize = it }, shownAs = 1000f)
-                        SliderField("Opacity", brushOpacity, 0.01f..1f, { brushOpacity = it })
-                        BrushDot(brushSize * onScreenSide, Color(brushColor).copy(alpha = brushOpacity), filled = true)
+                        ColorButton("Color", brushColor) { brushColor = it; brushPreview.changed() }
+                        SliderField(
+                            "Size", brushSize, 0.003f..0.08f, { brushSize = it; brushPreview.changed() },
+                            shownAs = 1000f, onHeld = { brushPreview.held = it },
+                        )
+                        SliderField(
+                            "Opacity", brushOpacity, 0.01f..1f, { brushOpacity = it; brushPreview.changed() },
+                            onHeld = { brushPreview.held = it },
+                        )
                         layerList()
                     }
                     EditTool.Erase -> {
@@ -901,8 +914,10 @@ private fun EditorBody(
                                 FilterChip(selected = eraseMode == mode, onClick = { eraseMode = mode }, label = { Text(mode.label) })
                             }
                         }
-                        SliderField("Size", eraserSize, 0.005f..0.2f, { eraserSize = it }, shownAs = 1000f)
-                        BrushDot(eraserSize * onScreenSide, MaterialTheme.colorScheme.onSurface, filled = false)
+                        SliderField(
+                            "Size", eraserSize, 0.005f..0.2f, { eraserSize = it; brushPreview.changed() },
+                            shownAs = 1000f, onHeld = { brushPreview.held = it },
+                        )
                         layerList()
                     }
                     EditTool.Layers -> {
@@ -1065,16 +1080,6 @@ private fun DrawScope.checkerboard(area: Rect) {
         }
         y += side
         row++
-    }
-}
-
-/** The brush as big as it draws at the moment. */
-@Composable
-internal fun BrushDot(diameter: Float, color: Color, filled: Boolean) {
-    val size = with(LocalDensity.current) { diameter.coerceAtLeast(2f).toDp() }
-    Box(Modifier.fillMaxWidth().height(min(size.value + 16f, 120f).coerceAtLeast(40f).dp).clipToBounds(), Alignment.Center) {
-        val dot = Modifier.requiredSize(size)
-        Box(if (filled) dot.background(color, CircleShape) else dot.border(1.5.dp, color, CircleShape))
     }
 }
 

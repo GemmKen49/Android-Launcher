@@ -221,6 +221,9 @@ internal fun EditorPage(
         rowPlayers.sync(shownTime(list, t), playing = going, muted = decodeProject(json).silenced)
     }
 
+    // The equaliser panel is heard as it is changed.
+    SideEffect { rowPlayers.tried = editing?.takeIf { editingWhich == ItemEdit.Sound }?.let { it.id to it.eq } }
+
     // Any change to the clips: reload the preview and stay at the same place.
     LaunchedEffect(clips, project.muted) {
         rowPlayers.load(clips)
@@ -288,12 +291,14 @@ internal fun EditorPage(
         val now = decodeProject(json)
         val new = now.adding(picked, timeMs)
         selectedClipId = null
+        val left = picked.count { sound -> sound.isSound && new.clips.none { it.id == sound.id } }
+        if (left > 0) toast("$left not added: the video ends there")
         if (new == now) return
         // After adding, the playhead goes to the first new clip.
         val first = if (now.clips.isEmpty()) null else new.clips.firstOrNull { added -> now.clips.none { it.id == added.id } }
         save(new, first?.atMs ?: timeMs)
         if (picked.all { it.isSound }) {
-            selectedClipId = picked.lastOrNull()?.id
+            selectedClipId = picked.lastOrNull { sound -> new.clips.any { it.id == sound.id } }?.id
             menu = Menu.Audio
         }
     }
@@ -450,6 +455,16 @@ internal fun EditorPage(
         editingWhich = ItemEdit.Words
         editing = clip
         if (!clip.isShownAt(timeMs)) setTime(at)
+    }
+
+    /** Gives every clip with sound the equaliser being tried. */
+    fun equalizeAll() {
+        val draft = editing ?: return
+        editing = null
+        val list = decodeProject(json).clips
+        val new = list.map { if (it.isSound || it.kind == ClipKind.Video) it.copy(eq = draft.eq) else it }
+        if (new != list) commit(new)
+        selectClip(draft.id)
     }
 
     fun applyEdit() {
@@ -980,7 +995,7 @@ internal fun EditorPage(
         val panelTarget = clips.firstOrNull { it.id == panelClip }
         val open = editing
         if (!fullscreen && open != null) {
-            ItemPanel(editingWhich, open, { editing = it }, { editing = null }, { applyEdit() }, pickingColor, { pickingColor = it })
+            ItemPanel(editingWhich, open, { editing = it }, { editing = null }, { applyEdit() }, pickingColor, { pickingColor = it }, { equalizeAll() })
         } else if (!fullscreen && panel != null && panelTarget != null) {
             AdjustPanel(panelTarget, draft, { draft = it }, { panel = null }, { applyLook(true) }, { applyLook(false) })
         } else if (!fullscreen) {
@@ -1077,6 +1092,7 @@ internal fun EditorPage(
                     Tool("Speed", R.drawable.ic_ws_speed, has) { askSpeed = true },
                     Tool("Volume", R.drawable.ic_ws_volume, has) { askVolume = true },
                     Tool("Fade", R.drawable.ic_ws_fade, has) { askFade = true },
+                    Tool("Equaliser", R.drawable.ic_ws_equalizer, has) { clip?.let { edit(it, ItemEdit.Sound) } },
                     Tool("Duplicate", CoreR.drawable.ic_s_copy, has) { duplicateClip() },
                     Tool("Replace", R.drawable.ic_ws_replace, has) { replacing = clip?.id },
                     Tool("Delete", CoreR.drawable.ic_s_delete, has) { deleteClip() },
@@ -1103,6 +1119,7 @@ internal fun EditorPage(
                             Tool("Speed", R.drawable.ic_ws_speed, has) { askSpeed = true }
                         },
                         Tool("Volume", R.drawable.ic_ws_volume, has && clip?.isStill != true) { askVolume = true },
+                        if (video) Tool("Equaliser", R.drawable.ic_ws_equalizer) { clip?.let { edit(it, ItemEdit.Sound) } } else null,
                         Tool("Size", R.drawable.ic_ws_resize, picture) { clip?.let { edit(it, ItemEdit.Transform) } },
                         Tool("Row up", R.drawable.ic_ws_row_up, picture && clip != null && clips.canRaise(clip.id)) {
                             clip?.let { commit(clips.raised(it.id)) }
@@ -1138,7 +1155,8 @@ internal fun EditorPage(
                     }
                 }
                 else -> listOfNotNull(
-                    Tool("Edit", CoreR.drawable.ic_s_cut, hasClip) { menu = Menu.Edit },
+                    // With nothing but sound, Audio has all of it.
+                    if (audioOnly) null else Tool("Edit", CoreR.drawable.ic_s_cut, hasClip) { menu = Menu.Edit },
                     Tool("Audio", R.drawable.ic_ws_music, hasClip) {
                         selectedClipId = null
                         menu = Menu.Audio

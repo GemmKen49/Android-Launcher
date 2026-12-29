@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import com.avesdrop.suite.core.R as CoreR
 
-internal enum class ItemEdit(val title: String) { Transform("Size and position"), Words("Text"), Green("Green screen") }
+internal enum class ItemEdit(val title: String) { Transform("Size and position"), Words("Text"), Green("Green screen"), Sound("Equaliser") }
 
 /** The panel under the picture that changes one clip. Nothing is kept until it is applied. */
 @Composable
@@ -31,6 +31,7 @@ internal fun ItemPanel(
     onApply: () -> Unit,
     picking: Boolean, // the next tap on the picture picks a green screen color
     onPicking: (Boolean) -> Unit,
+    onApplyAll: () -> Unit, // the equaliser to every clip with sound
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -40,13 +41,40 @@ internal fun ItemPanel(
                 Icon(painterResource(CoreR.drawable.ic_s_check), contentDescription = "Apply")
             }
         }
-        Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+        val tall = if (which == ItemEdit.Sound) 320.dp else 240.dp
+        Column(Modifier.heightIn(max = tall).verticalScroll(rememberScrollState())) {
             when (which) {
                 ItemEdit.Transform -> TransformFields(clip, onChange)
                 ItemEdit.Words -> TextFields(clip, onChange)
                 ItemEdit.Green -> GreenScreen(clip, onChange, picking, onPicking)
+                ItemEdit.Sound -> EqualizerFields(clip, onChange, onApplyAll)
             }
         }
+    }
+}
+
+@Composable
+private fun EqualizerFields(clip: Clip, onChange: (Clip) -> Unit, onApplyAll: () -> Unit) {
+    val gains = List(EQ_BANDS.size) { clip.eq.getOrElse(it) { 0f } }
+    fun set(band: Int, value: Float) {
+        onChange(clip.copy(eq = gains.toMutableList().also { it[band] = (value * 2).roundToInt() / 2f }))
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        EQ_PRESETS.forEach { (name, preset) ->
+            FilterChip(selected = gains == preset, onClick = { onChange(clip.copy(eq = preset)) }, label = { Text(name) })
+        }
+    }
+    EQ_BANDS.forEachIndexed { band, hertz ->
+        val label = if (hertz < 1000) "$hertz Hz" else "${(hertz / 1000f).toString().removeSuffix(".0")} kHz"
+        NumberField(
+            label, gains[band], -EQ_MAX_DB..EQ_MAX_DB, { set(band, it) },
+            step = 0.5f, decimals = 1, unit = "dB", signed = true,
+        )
+        Slider(value = gains[band], onValueChange = { set(band, it) }, valueRange = -EQ_MAX_DB..EQ_MAX_DB)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { onChange(clip.copy(eq = emptyList())) }) { Text("Reset") }
+        TextButton(onClick = onApplyAll) { Text("Apply to all") }
     }
 }
 

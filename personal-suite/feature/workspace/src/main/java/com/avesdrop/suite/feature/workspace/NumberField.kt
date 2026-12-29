@@ -36,6 +36,7 @@ internal fun NumberField(
     decimals: Int = 0,
     unit: String = "",
     wraps: Boolean = false,
+    signed: Boolean = false, // numbers below zero can be typed
 ) {
     fun show(number: Float) = String.format(Locale.US, "%.${decimals}f", number)
     var text by remember { mutableStateOf(show(value)) }
@@ -63,14 +64,15 @@ internal fun NumberField(
         OutlinedTextField(
             value = text,
             onValueChange = { typed ->
-                text = typed.filter { it.isDigit() || it == '.' || it == ',' }.take(6)
+                text = typed.filter { it.isDigit() || it == '.' || it == ',' || signed && it == '-' }.take(6)
                 val number = text.replace(',', '.').toFloatOrNull()
                 // Below the lowest value it may still be half typed, so it waits.
                 if (number != null && number >= range.start) onChange(minOf(number, range.endInclusive))
             },
             singleLine = true,
             suffix = if (unit.isEmpty()) null else ({ Text(unit) }),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            // The number pads have no minus sign.
+            keyboardOptions = KeyboardOptions(keyboardType = if (signed) KeyboardType.Text else KeyboardType.Decimal),
             textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
             modifier = Modifier.padding(horizontal = 6.dp).width(100.dp).onFocusChanged { if (!it.isFocused) text = show(value) },
         )

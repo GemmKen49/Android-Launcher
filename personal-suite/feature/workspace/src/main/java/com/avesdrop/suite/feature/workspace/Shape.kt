@@ -132,7 +132,7 @@ internal fun replacement(old: Clip, new: Clip): Clip {
         transition = old.transition, transitionMs = old.transitionMs,
         atMs = old.atMs, row = old.row, x = old.x, y = old.y, scale = old.scale, byWidth = old.byWidth, rotation = old.rotation,
         keys = old.keys, keyStrength = old.keyStrength, keyFromMs = old.keyFromMs, keyToMs = old.keyToMs,
-        fadeInMs = old.fadeInMs, fadeOutMs = old.fadeOutMs,
+        fadeInMs = old.fadeInMs, fadeOutMs = old.fadeOutMs, eq = old.eq,
     )
     return if (new.kind == ClipKind.Image) {
         kept.copy(startMs = 0L, endMs = old.timelineMs.coerceIn(MIN_CLIP_MS, IMAGE_MAX_MS))
@@ -147,7 +147,7 @@ internal fun Project.extractingSound(index: Int, id: Long): Project {
     val clip = clips[index]
     val sound = Clip(
         id, clip.path, clip.name, clip.sourceDurationMs, clip.startMs, clip.endMs, volume = clip.volume, kind = ClipKind.Audio,
-        atMs = clip.atMs, row = clips.rowAbove(clip.atMs, clip.timelineMs, sound = true),
+        atMs = clip.atMs, row = clips.rowAbove(clip.atMs, clip.timelineMs, sound = true), eq = clip.eq,
     )
     return copy(clips = clips.toMutableList().also { it[index] = clip.copy(volume = 0f) } + sound)
 }

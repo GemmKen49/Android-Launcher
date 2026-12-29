@@ -113,14 +113,15 @@ internal data class SoundPart(
     val volume: Float = 1f,
     val fadeInMs: Long = 0L,
     val fadeOutMs: Long = 0L,
+    val eq: List<Float> = emptyList(),
 )
 
 private fun Heard.part() = SoundPart(
     clip.path, clip.startMs, clip.startMs + (lengthMs * clip.speed).toLong(), clip.atMs, lengthMs,
-    speed = clip.speed, volume = clip.volume, fadeInMs = clip.fadeInMs, fadeOutMs = clip.fadeOutMs,
+    speed = clip.speed, volume = clip.volume, fadeInMs = clip.fadeInMs, fadeOutMs = clip.fadeOutMs, eq = clip.eq,
 )
 
-private fun Clip.videoSound() = SoundPart(path, startMs, endMs, atMs, timelineMs, speed = speed, volume = volume)
+private fun Clip.videoSound() = SoundPart(path, startMs, endMs, atMs, timelineMs, speed = speed, volume = volume, eq = eq)
 
 /** The parts, which don't overlap, one after another with silence between. */
 private fun soundSequence(parts: List<SoundPart>): EditedMediaItemSequence {
@@ -131,6 +132,7 @@ private fun soundSequence(parts: List<SoundPart>): EditedMediaItemSequence {
         val audio = mutableListOf<AudioProcessor>()
         if (part.speed != 1f) audio += SonicAudioProcessor().apply { setSpeed(part.speed) }
         if (part.volume != 1f) audio += volumeProcessor(part.volume)
+        if (!isFlat(part.eq)) audio += EqualizerProcessor(part.eq)
         if (part.fadeInMs > 0 || part.fadeOutMs > 0) {
             audio += GainProcessor(Fade(part.lengthMs, part.fadeInMs, part.fadeOutMs))
         }
@@ -162,6 +164,7 @@ private fun mainItem(clip: Clip, size: FrameSize?, muted: Boolean): EditedMediaI
     }
     val volume = if (muted) 0f else clip.volume
     if (volume != 1f) audio += volumeProcessor(volume)
+    if (volume > 0f && clip.kind == ClipKind.Video && !isFlat(clip.eq)) audio += EqualizerProcessor(clip.eq)
     if (size != null) {
         if (clip.crop != FULL_CROP) {
             val c = clip.crop

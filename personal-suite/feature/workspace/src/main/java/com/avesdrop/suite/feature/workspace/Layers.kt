@@ -49,7 +49,8 @@ internal fun Project.cover(): Pair<String, Long>? {
 
 /**
  * With [picked] added: videos and pictures to the end of the first row. Sounds go to the end too while there is nothing
- * to see, and otherwise start at [playheadMs], heard along with whatever else is playing there.
+ * to see, and otherwise start at [playheadMs], heard along with whatever else is playing there. Such a sound is cut so
+ * that it ends with the picture, and one for which no time is left after those before it is not added.
  */
 internal fun Project.adding(picked: List<Clip>, playheadMs: Long): Project {
     val visuals = picked.filter { !it.isSound }
@@ -60,8 +61,13 @@ internal fun Project.adding(picked: List<Clip>, playheadMs: Long): Project {
     } else {
         val total = result.totalMs()
         var at = if (total - playheadMs < MIN_CLIP_MS) 0L else playheadMs
-        result + sounds.map { sound ->
-            sound.copy(atMs = at, row = result.rowAbove(at, sound.timelineMs, sound = true)).also { at += sound.timelineMs }
+        result + sounds.mapNotNull { sound ->
+            val room = total - at
+            if (room < MIN_CLIP_MS) return@mapNotNull null
+            val end = minOf(sound.endMs, sound.startMs + (room * sound.speed).toLong())
+            val fitted = sound.copy(endMs = end, atMs = at)
+            at += fitted.timelineMs
+            fitted.copy(row = result.rowAbove(fitted.atMs, fitted.timelineMs, sound = true))
         }
     }
     return copy(clips = result.settled())

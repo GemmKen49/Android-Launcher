@@ -58,6 +58,7 @@ internal data class Clip(
     val ink: List<InkStroke> = emptyList(), // a drawing: the strokes its picture is made of, as fractions of that picture
     val fadeInMs: Long = 0L, // of a sound
     val fadeOutMs: Long = 0L,
+    val eq: List<Float> = emptyList(), // equaliser gains in decibels, one a band; empty when left alone
     val keys: List<Int> = emptyList(), // green screen: the colors made see-through
     val keyStrength: Int = KEY_STRENGTH,
     val keyFromMs: Long = 0L, // when the green screen starts, counted from the start of the clip
@@ -108,7 +109,7 @@ internal fun frameSize(width: Int, height: Int, shortSide: Int): FrameSize {
 internal data class SimpleCut(val startMs: Long, val endMs: Long, val keepSelection: Boolean)
 
 internal fun List<Clip>.simpleCut(): SimpleCut? {
-    if (!isAudioOnly || any { it.speed != 1f || it.volume != 1f || it.fadeInMs > 0 || it.fadeOutMs > 0 || it.path != first().path }) {
+    if (!isAudioOnly || any { !isFlat(it.eq) || it.speed != 1f || it.volume != 1f || it.fadeInMs > 0 || it.fadeOutMs > 0 || it.path != first().path }) {
         return null
     }
     // The pieces must follow each other from the start, in one row.
@@ -166,6 +167,7 @@ internal fun List<Clip>.encode(): String {
                 .put("scale", c.scale.toDouble()).put("byWidth", c.byWidth).put("angle", c.rotation.toDouble())
                 .put("text", c.text).put("face", faceJson(c.face)).put("ink", strokesJson(c.ink))
                 .put("fadeIn", c.fadeInMs).put("fadeOut", c.fadeOutMs)
+                .put("eq", JSONArray().also { array -> c.eq.forEach { array.put(it.toDouble()) } })
                 .put("keys", JSONArray(c.keys)).put("keyStrength", c.keyStrength)
                 .put("keyFrom", c.keyFromMs).put("keyTo", c.keyToMs),
         )
@@ -200,6 +202,7 @@ internal fun decodeClips(json: String): List<Clip> = try {
             face = o.optJSONObject("face")?.let { faceOf(it) } ?: oldFace(o.optInt("textColor", -1), o.optString("textLook")),
             ink = strokesOf(o.optJSONArray("ink")),
             fadeInMs = o.optLong("fadeIn"), fadeOutMs = o.optLong("fadeOut"),
+            eq = o.optJSONArray("eq")?.let { array -> List(array.length()) { array.getDouble(it).toFloat() } }.orEmpty(),
             keys = o.optJSONArray("keys")?.let { keys -> List(keys.length()) { keys.getInt(it) } }.orEmpty(),
             keyStrength = o.optInt("keyStrength", KEY_STRENGTH),
             keyFromMs = o.optLong("keyFrom"), keyToMs = o.optLong("keyTo"),

@@ -37,6 +37,7 @@ internal fun SliderField(
     range: ClosedFloatingPointRange<Float>,
     onChange: (Float) -> Unit,
     shownAs: Float = 100f,
+    onHeld: (Boolean) -> Unit = {}, // true while the bar is being dragged
 ) {
     fun show(number: Float) = (number * shownAs).roundToInt().toString()
     var text by remember { mutableStateOf(show(value)) }
@@ -50,8 +51,10 @@ internal fun SliderField(
             onValueChange = {
                 typing = false
                 text = show(it)
+                onHeld(true)
                 onChange(it)
             },
+            onValueChangeFinished = { onHeld(false) },
             valueRange = range,
             modifier = Modifier.weight(1f),
         )
