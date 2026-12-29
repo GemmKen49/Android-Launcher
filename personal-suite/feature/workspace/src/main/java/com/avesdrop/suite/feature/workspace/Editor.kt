@@ -2,7 +2,6 @@
 
 package com.avesdrop.suite.feature.workspace
 
-import androidx.compose.foundation.layout.aspectRatio
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import android.graphics.Bitmap
@@ -135,6 +134,8 @@ internal fun EditorPage(
     var overlayKind by remember { mutableStateOf(ClipKind.Video) }
     var askClear by remember { mutableStateOf(false) }
     var askCover by remember { mutableStateOf(false) }
+    var askCanvas by remember { mutableStateOf(false) }
+    val stageView = remember { StageView() } // how the preview is zoomed and moved
     var choosingCover by remember { mutableStateOf(false) } // the timeline is being moved to the cover's moment
     var pickCover by remember { mutableStateOf(false) } // an image is being chosen as cover
     var fadeAfter by remember { mutableStateOf<Long?>(null) } // the clip whose transition is being chosen
@@ -741,7 +742,7 @@ internal fun EditorPage(
             val now = decodeProject(json)
             val missing = withContext(Dispatchers.IO) { list.firstOrNull { it.kind != ClipKind.Text && !File(it.path).isFile } }
             val size = withContext(Dispatchers.IO) {
-                val chosen = outputSize(list, now.ratio, if (gif) RESOLUTIONS.first() else now.resolution)
+                val chosen = outputSize(list, now.ratio, if (gif) RESOLUTIONS.first() else now.resolution, now.canvas)
                 if (chosen == null || !gif) {
                     chosen
                 } else {
@@ -886,8 +887,8 @@ internal fun EditorPage(
     // The shape of the finished picture, for the preview.
     val visual = clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Image) && !it.isDrawing }
         .minWithOrNull(compareBy<Clip>({ it.row }, { it.atMs }))
-    val shape by produceState<FrameSize?>(null, visual?.path, visual?.crop, visual?.turns, project.ratio, audioOnly) {
-        value = withContext(Dispatchers.IO) { outputSize(clips, project.ratio, 720) }
+    val shape by produceState<FrameSize?>(null, visual?.path, visual?.crop, visual?.turns, project.ratio, project.canvas, audioOnly) {
+        value = withContext(Dispatchers.IO) { outputSize(clips, project.ratio, 720, project.canvas) }
     }
 
     fun pick(sounds: Boolean = false) {
@@ -920,7 +921,7 @@ internal fun EditorPage(
     Column(Modifier.fillMaxSize()) {
         if (!fullscreen) {
             EditorTopBar(
-                resolution = project.resolution.takeUnless { audioOnly },
+                resolution = project.resolution.takeUnless { audioOnly || project.canvas != null },
                 exportEnabled = canExport,
                 onClose = { if (transformer == null && !saving && !preparing && reversing == null) onClose() },
                 onHelp = { help = true },
@@ -964,7 +965,11 @@ internal fun EditorPage(
                                     updateClip(changed.id) { changed }
                                 }
                             },
-                            modifier = Modifier.aspectRatio(ratio),
+                            modifier = Modifier.fillMaxSize(),
+                            ratio = ratio,
+                            view = stageView,
+                            full = fullscreen,
+                            onDeselect = { if (editing == null && panel == null) selectedClipId = null },
                             pickId = open?.id?.takeIf { pickingColor },
                             onPick = { color ->
                                 val draftClip = editing
@@ -1139,7 +1144,7 @@ internal fun EditorPage(
                             pause()
                             cropping = true
                         },
-                        Tool("Rotate", R.drawable.ic_ws_rotate, picture) { clip?.let { c -> updateClip(c.id) { it.rotated() } } },
+                        Tool("Rotate", R.drawable.ic_ws_rotate_right, picture) { clip?.let { c -> updateClip(c.id) { it.rotated() } } },
                         Tool("Mirror", R.drawable.ic_ws_mirror, picture) { clip?.let { c -> updateClip(c.id) { it.mirrored() } } },
                         Tool("Duplicate", CoreR.drawable.ic_s_copy, has) { duplicateClip() },
                         Tool("Replace", R.drawable.ic_ws_replace, has && clip?.kind != ClipKind.Text && clip?.isDrawing != true) { replacing = clip?.id },
@@ -1150,10 +1155,10 @@ internal fun EditorPage(
                     )
                 }
                 menu == Menu.Ratio -> RATIOS.map { ratio ->
-                    Tool(ratio.ifEmpty { "Original" }, R.drawable.ic_ws_ratio, selected = project.ratio == ratio) {
-                        save(decodeProject(json).copy(ratio = ratio))
+                    Tool(ratio.ifEmpty { "Original" }, R.drawable.ic_ws_ratio, selected = project.canvas == null && project.ratio == ratio) {
+                        save(decodeProject(json).copy(ratio = ratio, canvasWidth = 0, canvasHeight = 0))
                     }
-                }
+                } + Tool("Canvas", R.drawable.ic_ws_canvas, selected = project.canvas != null) { askCanvas = true }
                 else -> listOfNotNull(
                     // With nothing but sound, Audio has all of it.
                     if (audioOnly) null else Tool("Edit", CoreR.drawable.ic_s_cut, hasClip) { menu = Menu.Edit },
@@ -1260,6 +1265,7 @@ internal fun EditorPage(
             others = now.clips.filter { it.id != clip.id },
             ratio = now.ratio,
             resolution = now.resolution,
+            canvas = now.canvas,
             timeMs = shownTime(clips, timeMs).coerceIn(clip.atMs, maxOf(clip.atMs, clip.endAtMs - 1)),
             newFile = newDrawingFile,
             onDismiss = { drawing = null },
@@ -1378,6 +1384,19 @@ internal fun EditorPage(
                 }) { Text("Apply") }
             },
             dismissButton = { TextButton(onClick = { askFade = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (askCanvas) {
+        CanvasDialog(
+            current = project.canvas ?: shape?.let { outputSize(clips, project.ratio, project.resolution) } ?: FrameSize(1080, 1920),
+            custom = project.canvas != null,
+            onDismiss = { askCanvas = false },
+            onApply = { size ->
+                askCanvas = false
+                stageView.reset()
+                save(decodeProject(json).copy(canvasWidth = size?.width ?: 0, canvasHeight = size?.height ?: 0))
+            },
         )
     }
 

@@ -67,6 +67,7 @@ internal fun DrawingDialog(
     others: List<Clip>,
     ratio: String,
     resolution: Int,
+    canvas: FrameSize?,
     timeMs: Long,
     newFile: () -> File,
     onDismiss: () -> Unit,
@@ -77,7 +78,7 @@ internal fun DrawingDialog(
 
     val ready by produceState<Ready?>(null, clip.id) {
         value = withContext(Dispatchers.IO) {
-            val frame = outputSize(others + clip, ratio, resolution) ?: return@withContext null
+            val frame = outputSize(others + clip, ratio, resolution, canvas) ?: return@withContext null
             val behind = runCatching { renderStill(others, frame, timeMs) }.getOrNull()
             val strokes = if (clip.ink.isEmpty()) {
                 emptyList()

@@ -40,10 +40,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.avesdrop.suite.core.R as CoreR
 import com.avesdrop.suite.core.design.ScreenOrientation
 import com.avesdrop.suite.core.design.SystemBarsHidden
 import com.avesdrop.suite.core.media.MediaDetailsScreen
@@ -216,7 +218,6 @@ private fun TopBar(item: MediaItem, onBack: () -> Unit, modifier: Modifier) {
     val date = remember(item.dateMs) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(item.dateMs))
     }
-    val white = ButtonDefaults.textButtonColors(contentColor = Color.White)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -225,7 +226,7 @@ private fun TopBar(item: MediaItem, onBack: () -> Unit, modifier: Modifier) {
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onBack, colors = white) { Text("‹ Back") }
+        ViewerButton(CoreR.drawable.ic_s_back, "Back", onBack)
         Column(Modifier.weight(1f)) {
             Text(item.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
             Text(date, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
@@ -235,7 +236,6 @@ private fun TopBar(item: MediaItem, onBack: () -> Unit, modifier: Modifier) {
 
 @Composable
 private fun BottomBar(onInfo: () -> Unit, onEdit: () -> Unit, onShare: () -> Unit, onRotate: () -> Unit, modifier: Modifier) {
-    val white = ButtonDefaults.textButtonColors(contentColor = Color.White)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -245,11 +245,16 @@ private fun BottomBar(onInfo: () -> Unit, onEdit: () -> Unit, onShare: () -> Uni
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onInfo, colors = white) { Text("Info") }
-        TextButton(onClick = onEdit, colors = white) { Text("Edit") }
-        TextButton(onClick = onShare, colors = white) { Text("Share") }
-        TextButton(onClick = onRotate, colors = white) { Text("Rotate") }
+        ViewerButton(CoreR.drawable.ic_s_info, "Info", onInfo)
+        ViewerButton(CoreR.drawable.ic_s_edit, "Edit", onEdit)
+        ViewerButton(CoreR.drawable.ic_s_share, "Share", onShare)
+        ViewerButton(CoreR.drawable.ic_s_screen_rotate, "Rotate screen", onRotate)
     }
+}
+
+@Composable
+private fun ViewerButton(icon: Int, label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick) { Icon(painterResource(icon), contentDescription = label, tint = Color.White) }
 }
 
 /** The details sheet: the same screen the File Manager shows. Drag its header down to put it away. */

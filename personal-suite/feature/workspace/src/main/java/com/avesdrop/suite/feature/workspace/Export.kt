@@ -70,9 +70,10 @@ internal fun pictureSize(clip: Clip): FrameSize? = runCatching {
     }
 }.getOrNull()?.takeIf { it.width > 0 && it.height > 0 }
 
-/** The size of the finished picture: the chosen shape, or else that of the first video or picture. */
-internal fun outputSize(clips: List<Clip>, ratio: String, resolution: Int): FrameSize? {
+/** The size of the finished picture: the [canvas], or else the chosen shape, or else that of the first video or picture. */
+internal fun outputSize(clips: List<Clip>, ratio: String, resolution: Int, canvas: FrameSize? = null): FrameSize? {
     if (clips.none { !it.isSound }) return null
+    if (canvas != null) return canvas
     val parts = ratio.split(':').mapNotNull { it.toIntOrNull() }
     if (parts.size == 2) return frameSize(parts[0], parts[1], resolution)
     val first = clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Image) && !it.isDrawing }

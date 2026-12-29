@@ -190,7 +190,11 @@ internal fun renderStill(clips: List<Clip>, size: FrameSize, timeMs: Long): Bitm
 
 /** The picture that stands for the project: the chosen image in the video's shape, or the chosen moment. */
 internal fun coverPicture(project: Project, resolution: Int): Bitmap? = runCatching {
-    val size = outputSize(project.clips, project.ratio, resolution) ?: return null
+    // A large canvas is drawn smaller when only a small picture is wanted.
+    val canvas = project.canvas?.let {
+        if (min(it.width, it.height) > resolution) frameSize(it.width, it.height, resolution) else it
+    }
+    val size = outputSize(project.clips, project.ratio, resolution, canvas) ?: return null
     if (project.coverImage && project.coverPath.isNotEmpty()) {
         val picture = loadPicture(project.coverPath, max(size.width, size.height)) ?: return null
         val scale = min(picture.width.toFloat() / size.width, picture.height.toFloat() / size.height)

@@ -22,6 +22,18 @@ internal fun fadeGain(at: Long, length: Long, fadeIn: Long, fadeOut: Long): Floa
 internal val RATIOS = listOf("", "9:16", "16:9", "1:1", "4:5", "4:3", "3:4")
 
 /** The export sizes, as the length of the picture's shorter side. */
+/** The sides a canvas can have, in pixels; video encoders take only even ones. */
+internal val CANVAS_SIDES = 64..3840
+
+internal val CANVAS_PRESETS = listOf(
+    1080 to 1920, 1920 to 1080, 1080 to 1080, 1080 to 1350, 720 to 1280, 1280 to 720, 2160 to 3840, 3840 to 2160,
+)
+
+internal fun canvasSide(pixels: Int): Int = pixels.coerceIn(CANVAS_SIDES.first, CANVAS_SIDES.last) / 2 * 2
+
+internal val Project.canvas: FrameSize?
+    get() = if (canvasWidth > 0 && canvasHeight > 0) FrameSize(canvasSide(canvasWidth), canvasSide(canvasHeight)) else null
+
 internal val RESOLUTIONS = listOf(480, 720, 1080, 2160)
 
 /** The whole video or audio project: what is on the timeline and how it is shown and exported. */
@@ -30,6 +42,8 @@ internal data class Project(
     val muted: Boolean = false, // the videos' own sound is off
     val ratio: String = "",
     val resolution: Int = 1080,
+    val canvasWidth: Int = 0, // pixels of a canvas set by hand, in place of the ratio and resolution; 0 when there is none
+    val canvasHeight: Int = 0,
     val coverPath: String = "", // the picture chosen for the project list; "" uses the first clip
     val coverMs: Long = 0L,
     val coverImage: Boolean = false, // [coverPath] is a picture chosen for the cover, not a moment of the video
@@ -76,6 +90,7 @@ internal fun Project.adding(picked: List<Clip>, playheadMs: Long): Project {
 internal fun Project.encode(): String = JSONObject()
     .put("clips", clips.encode()).put("rows", 1)
     .put("muted", muted).put("ratio", ratio).put("resolution", resolution)
+    .put("canvasW", canvasWidth).put("canvasH", canvasHeight)
     .put("cover", coverPath).put("coverMs", coverMs)
     .put("coverImage", coverImage).put("coverAt", coverAtMs)
     .toString()
@@ -87,6 +102,8 @@ internal fun decodeProject(json: String): Project = try {
         muted = root.optBoolean("muted"),
         ratio = root.optString("ratio"),
         resolution = root.optInt("resolution", 1080),
+        canvasWidth = root.optInt("canvasW"),
+        canvasHeight = root.optInt("canvasH"),
         coverPath = root.optString("cover"),
         coverMs = root.optLong("coverMs"),
         coverImage = root.optBoolean("coverImage"),

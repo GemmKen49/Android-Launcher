@@ -39,6 +39,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.material3.Text
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -195,11 +203,28 @@ private class Shown(val picture: Bitmap?, val width: Float, val height: Float, v
 
 private enum class Grab { Move, Resize, Rotate }
 
+/** How the preview is looked at: zoomed and moved, which changes nothing of the video. */
+internal class StageView {
+    var zoom by mutableFloatStateOf(1f)
+    var pan by mutableStateOf(Offset.Zero) // from the middle, in pixels of the screen
+    val moved: Boolean get() = zoom != 1f || pan != Offset.Zero
+
+    fun reset() {
+        zoom = 1f
+        pan = Offset.Zero
+    }
+}
+
+/** How far outside the canvas a clip's middle can go, as a fraction of its sides. */
+private val PLACES = -1f..2f
+
 private fun sizeRange(clip: Clip) = if (clip.kind == ClipKind.Text) TEXT_SIZES else PICTURE_SIZES
 
 /**
- * The frame with what is in it at [timeMs]: the clips of every row, the fades, and the gestures. What no clip covers is
- * drawn as a checkerboard.
+ * The preview: the canvas with what is in it at [timeMs] (the clips of every row and the fades) in a space around it,
+ * where clips can also be. The canvas is what gets exported; parts of clips outside it show dimmed. Dragging moves a
+ * clip, or the view where there is none to move; pinching the selected clip sizes and turns it, and pinching elsewhere
+ * zooms the view. What no clip covers on the canvas is drawn as a checkerboard. [ratio] is the canvas's width to height.
  */
 @Composable
 internal fun Stage(
@@ -210,23 +235,57 @@ internal fun Stage(
     selectedId: Long?,
     onSelect: (Long) -> Unit,
     onChange: (Clip) -> Unit,
+    ratio: Float,
+    view: StageView,
+    full: Boolean, // the whole screen shows only the result
+    onDeselect: () -> Unit,
     modifier: Modifier = Modifier,
     pickId: Long? = null, // the clip whose backdrop color is being tapped on
     onPick: (Int) -> Unit = {},
 ) {
     BoxWithConstraints(modifier.clipToBounds()) {
-        val frameW = constraints.maxWidth.toFloat()
-        val frameH = constraints.maxHeight.toFloat()
+        val viewW = constraints.maxWidth.toFloat()
+        val viewH = constraints.maxHeight.toFloat()
+        // The canvas at its plain size; a little space stays around it.
+        val frameW = ((if (viewW / viewH > ratio) viewH * ratio else viewW) * if (full) 1f else 0.9f).coerceAtLeast(1f)
+        val frameH = (frameW / ratio).coerceAtLeast(1f)
         var live by remember { mutableStateOf<Clip?>(null) }
         val drawn = remember { mutableStateMapOf<Long, Shown>() }
         val visible = clips.shownAt(timeMs)
         val all by rememberUpdatedState(visible)
         val selected by rememberUpdatedState(selectedId)
         val select by rememberUpdatedState(onSelect)
+        val deselect by rememberUpdatedState(onDeselect)
         val change by rememberUpdatedState(onChange)
         val picking by rememberUpdatedState(pickId)
         val picked by rememberUpdatedState(onPick)
-        val knob = with(LocalDensity.current) { 14.dp.toPx() }
+        val whole by rememberUpdatedState(full)
+        val density = LocalDensity.current
+        val knob = with(density) { 14.dp.toPx() }
+
+        fun zoomNow(): Float = if (whole) 1f else view.zoom
+
+        /** Where on the screen the canvas's top left corner is. */
+        fun origin(): Offset = Offset((viewW - frameW * zoomNow()) / 2, (viewH - frameH * zoomNow()) / 2) +
+            if (whole) Offset.Zero else view.pan
+
+        fun onCanvas(point: Offset): Offset = (point - origin()) / zoomNow()
+
+        /** Keeps a part of the canvas in sight. */
+        fun panTo(pan: Offset) {
+            val keep = with(density) { 48.dp.toPx() }
+            val x = maxOf(0f, (viewW + frameW * view.zoom) / 2 - keep)
+            val y = maxOf(0f, (viewH + frameH * view.zoom) / 2 - keep)
+            view.pan = Offset(pan.x.coerceIn(-x, x), pan.y.coerceIn(-y, y))
+        }
+
+        /** Zooms by [factor] around [center] on the screen, after moving by [pan]. */
+        fun zoomView(factor: Float, pan: Offset, center: Offset) {
+            val point = (center - pan - origin()) / view.zoom
+            view.zoom = (view.zoom * factor).coerceIn(0.2f, 8f)
+            val wanted = center - point * view.zoom
+            panTo(wanted - Offset((viewW - frameW * view.zoom) / 2, (viewH - frameH * view.zoom) / 2))
+        }
 
         /** Where the clip is drawn, as measured for it, or null until it has been. */
         fun place(clip: Clip): Placed? {
@@ -236,47 +295,72 @@ internal fun Stage(
             return placed(clip, shown.width * stretch, shown.height * stretch, frameW, frameH)
         }
 
+        /** Where on the screen a handle of the clip is; it stays in sight. */
         fun handle(clip: Clip, place: Placed, up: Boolean): Offset {
             val halfH = place.boxHeight / 2
             val (x, y) = turned(place.boxWidth / 2, if (up) -halfH else halfH, clip.rotation)
-            return Offset(
-                (clip.x * frameW + x).coerceIn(knob, maxOf(knob, frameW - knob)),
-                (clip.y * frameH + y).coerceIn(knob, maxOf(knob, frameH - knob)),
-            )
-        }
-
-        Checkerboard(Modifier.fillMaxSize())
-        visible.forEach { clip ->
-            val shownClip = live?.takeIf { it.id == clip.id } ?: clip
-            // One video view for each row stays put while its videos follow each other.
-            val viaView = clip.kind == ClipKind.Video && clip.keys.isEmpty() && clip.id != pickId
-            key(if (viaView) "row ${clip.row}" else clip.id) {
-                ClipItem(
-                    clip = if (clip.id == pickId) shownClip.copy(keys = emptyList()) else shownClip,
-                    viaView = viaView,
-                    player = players.player(clip.row),
-                    timeMs = timeMs,
-                    playing = playing,
-                    frameW = frameW,
-                    frameH = frameH,
-                    selected = clip.id == selectedId,
-                ) { drawn[clip.id] = it }
-            }
-        }
-        clips.fadings().forEach { fading ->
-            val amount = fading.amountAt(timeMs)
-            if (amount > 0f) Box(Modifier.fillMaxSize().background(Color(fading.color).copy(alpha = amount)))
+            val at = origin() + Offset(clip.x * frameW + x, clip.y * frameH + y) * zoomNow()
+            return Offset(at.x.coerceIn(knob, maxOf(knob, viewW - knob)), at.y.coerceIn(knob, maxOf(knob, viewH - knob)))
         }
 
         Box(
-            Modifier.fillMaxSize().pointerInput(frameW, frameH) {
+            Modifier
+                .wrapContentSize(Alignment.TopStart, unbounded = true)
+                .requiredSize(with(density) { frameW.toDp() }, with(density) { frameH.toDp() })
+                .graphicsLayer {
+                    val at = origin()
+                    translationX = at.x
+                    translationY = at.y
+                    scaleX = zoomNow()
+                    scaleY = zoomNow()
+                    transformOrigin = TransformOrigin(0f, 0f)
+                },
+        ) {
+            Checkerboard(Modifier.fillMaxSize())
+            visible.forEach { clip ->
+                val shownClip = live?.takeIf { it.id == clip.id } ?: clip
+                // One video view for each row stays put while its videos follow each other.
+                val viaView = clip.kind == ClipKind.Video && clip.keys.isEmpty() && clip.id != pickId
+                key(if (viaView) "row ${clip.row}" else clip.id) {
+                    ClipItem(
+                        clip = if (clip.id == pickId) shownClip.copy(keys = emptyList()) else shownClip,
+                        viaView = viaView,
+                        player = players.player(clip.row),
+                        timeMs = timeMs,
+                        playing = playing,
+                        frameW = frameW,
+                        frameH = frameH,
+                        selected = clip.id == selectedId,
+                    ) { drawn[clip.id] = it }
+                }
+            }
+            clips.fadings().forEach { fading ->
+                val amount = fading.amountAt(timeMs)
+                if (amount > 0f) Box(Modifier.fillMaxSize().background(Color(fading.color).copy(alpha = amount)))
+            }
+            // Everything off the canvas is dimmed, or hidden on the whole screen.
+            Canvas(Modifier.fillMaxSize()) {
+                val shade = Color.Black.copy(alpha = if (full) 1f else 0.6f)
+                val far = 100_000f
+                drawRect(shade, Offset(-far, -far), Size(size.width + 2 * far, far))
+                drawRect(shade, Offset(-far, size.height), Size(size.width + 2 * far, far))
+                drawRect(shade, Offset(-far, 0f), Size(far, size.height))
+                drawRect(shade, Offset(size.width, 0f), Size(far, size.height))
+                if (!full) drawRect(Color.White.copy(alpha = 0.7f), style = Stroke(1.dp.toPx() / zoomNow()))
+            }
+        }
+
+        Box(
+            Modifier.fillMaxSize().pointerInput(frameW, frameH, viewW, viewH) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    val zoom = zoomNow()
+                    val touched = onCanvas(down.position)
                     val dropper = all.firstOrNull { it.id == picking }
                     if (dropper != null) {
                         down.consume()
                         val picture = drawn[dropper.id]?.picture
-                        val at = place(dropper)?.let { sourcePoint(dropper, it, down.position.x, down.position.y, frameW, frameH) }
+                        val at = place(dropper)?.let { sourcePoint(dropper, it, touched.x, touched.y, frameW, frameH) }
                         if (picture != null && at != null) {
                             picked(
                                 picture.getPixel(
@@ -307,27 +391,26 @@ internal fun Stage(
                         target = all.lastOrNull {
                             val place = place(it) ?: return@lastOrNull false
                             insideTurned(
-                                down.position.x - it.x * frameW, down.position.y - it.y * frameH,
-                                maxOf(place.boxWidth / 2, reach), maxOf(place.boxHeight / 2, reach), it.rotation,
+                                touched.x - it.x * frameW, touched.y - it.y * frameH,
+                                maxOf(place.boxWidth / 2, reach / zoom), maxOf(place.boxHeight / 2, reach / zoom), it.rotation,
                             )
                         }
                         // A clip still filling its place is selected first, so a stray swipe doesn't move it.
                         movable = target?.let { it.id == selected || !it.isUnmoved } ?: false
                     }
-                    val start = target ?: chosen ?: return@awaitEachGesture
-                    if (target != null) {
-                        down.consume()
-                        if (start.id != selected) select(start.id)
-                    }
-                    val center = Offset(start.x * frameW, start.y * frameH)
+                    val start = target
+                    val wasSelected = start != null && start.id == selected
+                    down.consume()
+                    val center = if (start == null) Offset.Zero else origin() + Offset(start.x * frameW, start.y * frameH) * zoom
                     val startDistance = hypot(down.position.x - center.x, down.position.y - center.y).coerceAtLeast(1f)
                     val startAngle = atan2(down.position.y - center.y, down.position.x - center.x)
-                    val range = sizeRange(start)
+                    var dragging = false // the finger has gone far enough not to be a tap
+                    var viewing = false // the view is being moved or zoomed, not a clip
                     var pinched = false
-                    var scale = start.scale
-                    var angle = start.rotation
-                    var x = start.x
-                    var y = start.y
+                    var scale = start?.scale ?: 1f
+                    var angle = start?.rotation ?: 0f
+                    var x = start?.x ?: 0f
+                    var y = start?.y ?: 0f
                     fun snapped(value: Float) = if (abs(value - 0.5f) < 0.015f) 0.5f else value
                     do {
                         val event = awaitPointerEvent()
@@ -336,39 +419,61 @@ internal fun Stage(
                         if (fingers >= 2) {
                             pinched = true
                             val pan = event.calculatePan()
-                            scale = (scale * event.calculateZoom()).coerceIn(range.start, range.endInclusive)
-                            angle += event.calculateRotation()
-                            x = (x + pan.x / frameW).coerceIn(0f, 1f)
-                            y = (y + pan.y / frameH).coerceIn(0f, 1f)
-                            live = start.copy(scale = scale, rotation = snappedAngle(angle), x = x, y = y)
-                        } else if (!pinched && target != null && main != null && main.pressed) {
+                            if (start != null && wasSelected && !viewing) {
+                                val range = sizeRange(start)
+                                scale = (scale * event.calculateZoom()).coerceIn(range.start, range.endInclusive)
+                                angle += event.calculateRotation()
+                                x = (x + pan.x / zoom / frameW).coerceIn(PLACES)
+                                y = (y + pan.y / zoom / frameH).coerceIn(PLACES)
+                                live = start.copy(scale = scale, rotation = snappedAngle(angle), x = x, y = y)
+                            } else if (!whole) {
+                                viewing = true
+                                live = null
+                                val middle = event.calculateCentroid(useCurrent = true)
+                                if (middle != Offset.Unspecified) zoomView(event.calculateZoom(), pan, middle)
+                            }
+                        } else if (!pinched && main != null && main.pressed) {
                             val travelled = main.position - down.position
-                            if (live != null || travelled.getDistance() > viewConfiguration.touchSlop) {
-                                val from = main.position - center
-                                live = when (grab) {
-                                    Grab.Move -> if (!movable) {
-                                        null
-                                    } else {
-                                        start.copy(
-                                            x = snapped((start.x + travelled.x / frameW).coerceIn(0f, 1f)),
-                                            y = snapped((start.y + travelled.y / frameH).coerceIn(0f, 1f)),
+                            if (!dragging && travelled.getDistance() > viewConfiguration.touchSlop) {
+                                dragging = true
+                                if (start != null && movable) {
+                                    if (!wasSelected) select(start.id)
+                                } else {
+                                    viewing = !whole
+                                }
+                            }
+                            if (dragging) {
+                                if (viewing) {
+                                    panTo(view.pan + main.positionChange())
+                                } else if (start != null && movable) {
+                                    val range = sizeRange(start)
+                                    val from = main.position - center
+                                    live = when (grab) {
+                                        Grab.Move -> start.copy(
+                                            x = snapped((start.x + travelled.x / zoom / frameW).coerceIn(PLACES)),
+                                            y = snapped((start.y + travelled.y / zoom / frameH).coerceIn(PLACES)),
+                                        )
+                                        Grab.Resize -> start.copy(
+                                            scale = (start.scale * from.getDistance() / startDistance)
+                                                .coerceIn(range.start, range.endInclusive),
+                                        )
+                                        Grab.Rotate -> start.copy(
+                                            rotation = snappedAngle(
+                                                start.rotation + Math.toDegrees((atan2(from.y, from.x) - startAngle).toDouble()).toFloat(),
+                                            ),
                                         )
                                     }
-                                    Grab.Resize -> start.copy(
-                                        scale = (start.scale * from.getDistance() / startDistance)
-                                            .coerceIn(range.start, range.endInclusive),
-                                    )
-                                    Grab.Rotate -> start.copy(
-                                        rotation = snappedAngle(
-                                            start.rotation + Math.toDegrees((atan2(from.y, from.x) - startAngle).toDouble()).toFloat(),
-                                        ),
-                                    )
                                 }
                             }
                         }
-                        if (live != null) event.changes.forEach { it.consume() }
+                        event.changes.forEach { it.consume() }
                     } while (event.changes.any { it.pressed })
-                    live?.let { change(it) }
+                    val result = live
+                    if (result != null) {
+                        change(result)
+                    } else if (!dragging && !pinched) {
+                        if (start != null) select(start.id) else deselect()
+                    }
                     live = null
                 }
             },
@@ -379,6 +484,20 @@ internal fun Stage(
         if (chosen != null && chosenPlace != null) {
             Knob(handle(chosen, chosenPlace, up = false), knob, R.drawable.ic_ws_resize)
             Knob(handle(chosen, chosenPlace, up = true), knob, R.drawable.ic_ws_rotate)
+        }
+        if (view.moved && !full) {
+            // Back to the whole canvas.
+            Text(
+                "${(view.zoom * 100).roundToInt()}%  Fit",
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                    .clickable { view.reset() }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            )
         }
     }
 }

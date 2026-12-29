@@ -94,8 +94,8 @@ private fun TransformFields(clip: Clip, onChange: (Clip) -> Unit) {
         "Rotation", (((clip.rotation % 360) + 360) % 360).roundToInt() % 360f, 0f..359f,
         { onChange(clip.copy(rotation = it)) }, unit = "°", wraps = true,
     )
-    NumberField("Across", clip.x * 100, 0f..100f, { onChange(clip.copy(x = it / 100)) }, unit = "%")
-    NumberField("Down", clip.y * 100, 0f..100f, { onChange(clip.copy(y = it / 100)) }, unit = "%")
+    NumberField("Across", clip.x * 100, -100f..200f, { onChange(clip.copy(x = it / 100)) }, unit = "%", signed = true)
+    NumberField("Down", clip.y * 100, -100f..200f, { onChange(clip.copy(y = it / 100)) }, unit = "%", signed = true)
     TextButton(
         onClick = {
             val normal = if (clip.kind == ClipKind.Text) clip.copy(scale = TEXT_DEFAULT_SIZE) else clip.copy(scale = 1f, byWidth = false)

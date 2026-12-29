@@ -461,11 +461,16 @@ private fun EditorBody(
 
     val shown = remember(preview, recipe.turns, recipe.flip) { orient(preview.source, recipe.turns, recipe.flip) }
 
-    fun applyOrientation(newTurns: Int, newFlip: Boolean) {
+    /** Turns or flips the picture; [crop] is the part that was kept, as it lies afterwards. */
+    fun applyOrientation(newTurns: Int, newFlip: Boolean, crop: CropFractions) {
         val turns = ((newTurns % 4) + 4) % 4
         state.reset(shownWidth(turns), shownHeight(turns))
+        state.l = crop.left
+        state.t = crop.top
+        state.r = crop.right
+        state.b = crop.bottom
         selectedPreset = "Free"
-        latestOnRecipe(latest.copy(turns = turns, flip = newFlip, crop = CropFractions(0f, 0f, 1f, 1f)))
+        latestOnRecipe(latest.copy(turns = turns, flip = newFlip, crop = crop))
     }
 
     /** A point of the view as a point of the shown picture, 0..1 each way. */
@@ -858,13 +863,23 @@ private fun EditorBody(
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                             // On a mirrored picture a clockwise turn is a step back in the stored count (a mirror reverses turning).
-                            IconButton(onClick = { applyOrientation(if (recipe.flip) recipe.turns + 1 else recipe.turns - 1, recipe.flip) }) {
+                            IconButton(
+                                onClick = {
+                                    val turns = if (recipe.flip) recipe.turns + 1 else recipe.turns - 1
+                                    applyOrientation(turns, recipe.flip, recipe.crop.turned(clockwise = false))
+                                },
+                            ) {
                                 Icon(painterResource(R.drawable.ic_ws_rotate_left), contentDescription = "Rotate left")
                             }
-                            IconButton(onClick = { applyOrientation(if (recipe.flip) recipe.turns - 1 else recipe.turns + 1, recipe.flip) }) {
-                                Icon(painterResource(R.drawable.ic_ws_rotate), contentDescription = "Rotate right")
+                            IconButton(
+                                onClick = {
+                                    val turns = if (recipe.flip) recipe.turns - 1 else recipe.turns + 1
+                                    applyOrientation(turns, recipe.flip, recipe.crop.turned(clockwise = true))
+                                },
+                            ) {
+                                Icon(painterResource(R.drawable.ic_ws_rotate_right), contentDescription = "Rotate right")
                             }
-                            IconButton(onClick = { applyOrientation(recipe.turns, !recipe.flip) }) {
+                            IconButton(onClick = { applyOrientation(recipe.turns, !recipe.flip, recipe.crop.mirrored()) }) {
                                 Icon(painterResource(R.drawable.ic_ws_mirror), contentDescription = "Flip")
                             }
                         }

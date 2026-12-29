@@ -165,6 +165,13 @@ internal fun decodeRecipe(json: String): EditRecipe {
 // Geometry and drawing shared by the preview and the export
 // ---------------------------------------------------------------------------------------------------------------
 
+/** The same part of the picture after what is shown is turned a quarter, [clockwise] or not. */
+internal fun CropFractions.turned(clockwise: Boolean): CropFractions =
+    if (clockwise) CropFractions(1f - bottom, left, 1f - top, right) else CropFractions(top, 1f - right, bottom, 1f - left)
+
+/** The same part of the picture after what is shown is flipped left to right. */
+internal fun CropFractions.mirrored(): CropFractions = CropFractions(1f - right, top, 1f - left, bottom)
+
 /** Where a point of the upright photo ends up after [turns] clockwise quarter turns and an optional left-right flip. */
 internal fun mapToDisplay(x: Float, y: Float, turns: Int, flip: Boolean): Pair<Float, Float> {
     var u: Float
