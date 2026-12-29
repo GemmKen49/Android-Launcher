@@ -136,6 +136,7 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
     var lastSelected by remember { mutableStateOf<MediaItem?>(null) }
     var properties by remember { mutableStateOf<List<File>?>(null) }
     var shareItems by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var confirmTrash by remember { mutableStateOf(false) }
 
     val all = media.orEmpty()
     val search = rememberPhotoSearch(all, query)
@@ -237,7 +238,7 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
                                 val chosen = all.filter { it.path in selection }
                                 if (chosen.size == 1) shareFiles(context, chosen) else shareItems = chosen
                             },
-                            onTrash = { trashSelected() },
+                            onTrash = { confirmTrash = true },
                             onProperties = { properties = all.filter { it.path in selection }.map { File(it.path) } },
                             onClear = { selection = emptySet() },
                         )
@@ -302,6 +303,24 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
         }
 
         properties?.let { files -> PropertiesScreen(files = files, onClose = { properties = null }) }
+
+        if (confirmTrash && selection.isNotEmpty()) {
+            val count = selection.size
+            AlertDialog(
+                onDismissRequest = { confirmTrash = false },
+                title = { Text("Move to trash?") },
+                text = { Text(if (count == 1) "1 image" else "$count images") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmTrash = false
+                            trashSelected()
+                        },
+                    ) { Text("Move to trash") }
+                },
+                dismissButton = { TextButton(onClick = { confirmTrash = false }) { Text("Cancel") } },
+            )
+        }
 
         shareItems?.let { chosen ->
             ShareOrderDialog(

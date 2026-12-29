@@ -22,10 +22,10 @@ import java.io.File
 
 /** Picks the photo of a new photo project. */
 @Composable
-internal fun PhotoPickerDialog(onPick: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun PhotoPickerDialog(onPick: (String) -> Unit, onDismiss: () -> Unit, title: String = "Pick a photo") {
     val context = LocalContext.current
     val images by produceState<List<ImageItem>?>(null) { value = withContext(Dispatchers.IO) { loadImages(context) } }
-    FullScreenDialog(title = "Pick a photo", onDismiss = onDismiss) {
+    FullScreenDialog(title = title, onDismiss = onDismiss) {
         Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
             val list = images
             when {

@@ -125,7 +125,10 @@ internal fun saveEdit(
     if (adjusted !== piece) piece.recycle()
     val rotated = orient(adjusted, quarterTurns, flipH)
     if (rotated !== adjusted) adjusted.recycle()
-    val cropped = annotate(rotated, recipe, fullWidth, fullHeight)
+    val cropped = annotate(rotated, recipe, fullWidth, fullHeight) { picture, width ->
+        // Sharp at the size it is drawn, but not larger than anything it is likely to be shown on.
+        decodePicture(picture, width.coerceIn(64, 4096))
+    }
     if (cropped !== rotated) rotated.recycle()
     try {
         val named = cleanName(name)
@@ -211,26 +214,50 @@ private fun adjustColors(source: Bitmap, recipe: EditRecipe): Bitmap {
     return out
 }
 
-/** Erases and draws the layers on the finished, cropped picture, at the same size they had in the preview. */
-private fun annotate(bitmap: Bitmap, recipe: EditRecipe, fullWidth: Int, fullHeight: Int): Bitmap {
-    if (!recipe.hasAnnotations) return bitmap
-    val target = if (bitmap.isMutable) bitmap else requireNotNull(bitmap.copy(Bitmap.Config.ARGB_8888, true))
+/**
+ * Erases and draws the layers on the finished, cropped picture, at the same size they had in the preview. With a canvas
+ * the picture is first put on it. [pictures] loads an image layer for drawing about that many pixels wide.
+ */
+private fun annotate(
+    bitmap: Bitmap,
+    recipe: EditRecipe,
+    fullWidth: Int,
+    fullHeight: Int,
+    pictures: (Picture, Int) -> Bitmap?,
+): Bitmap {
+    if (!recipe.hasAnnotations && !recipe.hasCanvas) return bitmap
     val odd = ((recipe.turns % 4) + 4) % 4 % 2 != 0
     val displayWidth = if (odd) fullHeight else fullWidth
     val displayHeight = if (odd) fullWidth else fullHeight
-    val crop = recipe.crop
-    val cropWidth = (crop.right - crop.left).coerceAtLeast(0.0001f)
-    val cropHeight = (crop.bottom - crop.top).coerceAtLeast(0.0001f)
-    // Output pixels per pixel of the full photo (below 1 when the decode had to be made smaller).
-    val scale = target.width / (cropWidth * displayWidth)
-    val canvas = Canvas(target)
-    val toPx = { u: Float, v: Float -> PointF((u - crop.left) / cropWidth * target.width, (v - crop.top) / cropHeight * target.height) }
-    val unit = min(displayWidth, displayHeight) * scale
-    if (recipe.erased.isNotEmpty()) {
-        target.setHasAlpha(true) // or a PNG of a photo would be written without its holes
-        erasePhoto(canvas, recipe, toPx, unit)
+    val region = recipe.canvasRegion(displayWidth.toFloat(), displayHeight.toFloat())
+    val regionWidth = region.width.coerceAtLeast(0.0001f)
+    val regionHeight = region.height.coerceAtLeast(0.0001f)
+    val target = when {
+        recipe.hasCanvas -> Bitmap.createBitmap(recipe.canvasWidth, recipe.canvasHeight, Bitmap.Config.ARGB_8888)
+        bitmap.isMutable -> bitmap
+        else -> requireNotNull(bitmap.copy(Bitmap.Config.ARGB_8888, true))
     }
-    drawLayers(canvas, recipe, toPx, unit)
+    // Output pixels per pixel of the full photo (below 1 when the decode had to be made smaller).
+    val scale = target.width / (regionWidth * displayWidth)
+    val canvas = Canvas(target)
+    val toPx = { u: Float, v: Float -> PointF((u - region.left) / regionWidth * target.width, (v - region.top) / regionHeight * target.height) }
+    if (recipe.hasCanvas) {
+        val from = toPx(recipe.crop.left, recipe.crop.top)
+        val to = toPx(recipe.crop.right, recipe.crop.bottom)
+        canvas.drawBitmap(bitmap, null, RectF(from.x, from.y, to.x, to.y), Paint(Paint.FILTER_BITMAP_FLAG))
+    }
+    val unit = min(displayWidth, displayHeight) * scale
+    if (recipe.erased.isNotEmpty() || recipe.hasCanvas) target.setHasAlpha(true) // or a PNG would lose what is see-through
+    if (recipe.erased.isNotEmpty()) erasePhoto(canvas, recipe, toPx, unit)
+    val loaded = HashMap<Picture, Bitmap?>()
+    drawLayers(canvas, recipe, toPx, unit, RectF(0f, 0f, target.width.toFloat(), target.height.toFloat())) { picture ->
+        loaded.getOrPut(picture) {
+            requireNotNull(pictures(picture, (picture.size * unit / (picture.crop.right - picture.crop.left)).roundToInt())) {
+                "An image on the photo can't be read: ${File(picture.path).name}"
+            }
+        }
+    }
+    loaded.values.forEach { it?.recycle() }
     return target
 }
 

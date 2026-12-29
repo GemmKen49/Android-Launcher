@@ -17,10 +17,19 @@ import kotlin.math.roundToInt
 
 /**
  * The size of the canvas, what is exported, in pixels. [current] is the size in use now; [onApply] gets null to go back
- * to following the aspect ratio.
+ * to following the aspect ratio. The video editor and the photo editor differ in [sides], [presets] and [follow].
  */
 @Composable
-internal fun CanvasDialog(current: FrameSize, custom: Boolean, onDismiss: () -> Unit, onApply: (FrameSize?) -> Unit) {
+internal fun CanvasDialog(
+    current: FrameSize,
+    custom: Boolean,
+    onDismiss: () -> Unit,
+    onApply: (FrameSize?) -> Unit,
+    sides: IntRange = CANVAS_SIDES,
+    presets: List<Pair<Int, Int>> = CANVAS_PRESETS,
+    follow: String = "Follow the aspect ratio instead",
+) {
+    fun even(pixels: Int) = pixels.coerceIn(sides.first, sides.last) / 2 * 2
     var width by remember { mutableIntStateOf(current.width) }
     var height by remember { mutableIntStateOf(current.height) }
     AlertDialog(
@@ -28,11 +37,11 @@ internal fun CanvasDialog(current: FrameSize, custom: Boolean, onDismiss: () -> 
         title = { Text("Canvas") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val sides = CANVAS_SIDES.first.toFloat()..CANVAS_SIDES.last.toFloat()
-                NumberField("Width", width.toFloat(), sides, { width = it.roundToInt() }, step = 2f, unit = "px")
-                NumberField("Height", height.toFloat(), sides, { height = it.roundToInt() }, step = 2f, unit = "px")
+                val range = sides.first.toFloat()..sides.last.toFloat()
+                NumberField("Width", width.toFloat(), range, { width = it.roundToInt() }, step = 2f, unit = "px")
+                NumberField("Height", height.toFloat(), range, { height = it.roundToInt() }, step = 2f, unit = "px")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CANVAS_PRESETS.forEach { (w, h) ->
+                    presets.forEach { (w, h) ->
                         FilterChip(
                             selected = width == w && height == h,
                             onClick = {
@@ -44,11 +53,11 @@ internal fun CanvasDialog(current: FrameSize, custom: Boolean, onDismiss: () -> 
                     }
                 }
                 Text("This is what gets exported.", style = MaterialTheme.typography.bodySmall)
-                if (custom) TextButton(onClick = { onApply(null) }) { Text("Follow the aspect ratio instead") }
+                if (custom) TextButton(onClick = { onApply(null) }) { Text(follow) }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onApply(FrameSize(canvasSide(width), canvasSide(height))) }) { Text("Apply") }
+            TextButton(onClick = { onApply(FrameSize(even(width), even(height))) }) { Text("Apply") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

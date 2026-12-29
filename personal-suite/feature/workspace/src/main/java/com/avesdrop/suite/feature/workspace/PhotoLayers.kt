@@ -37,12 +37,79 @@ internal data class TextNote(
     val face: TextFace = TextFace(),
 )
 
-/** One row above the photo: a drawing, or a text when [note] is set. A text's [strokes] are what was erased from it. */
-internal data class Layer(val id: Long, val strokes: List<InkStroke> = emptyList(), val note: TextNote? = null) {
-    val isText: Boolean get() = note != null
+/**
+ * An image laid over the photo, centered at (x, y) of the upright photo, which may be outside it. [size] is the width
+ * of the part shown, as a fraction of the photo's shorter side, and [ratio] the width / height of the whole image.
+ * Like a text it stays upright when the photo is turned. [frame] picks the still of an animated image, -1 otherwise.
+ */
+internal data class Picture(
+    val path: String,
+    val x: Float,
+    val y: Float,
+    val size: Float,
+    val ratio: Float,
+    val rotation: Float = 0f,
+    val crop: CropFractions = CropFractions(0f, 0f, 1f, 1f),
+    val frame: Int = -1,
+    val look: Look = Look(),
+) {
+    /** Width / height of the part that is shown. */
+    val shownRatio: Float
+        get() = ratio * (crop.right - crop.left).coerceAtLeast(0.001f) / (crop.bottom - crop.top).coerceAtLeast(0.001f)
+
+    /** Cut to [next], with what remains staying the same size on screen. */
+    fun cropped(next: CropFractions): Picture {
+        val grown = (next.right - next.left) / (crop.right - crop.left).coerceAtLeast(0.001f)
+        return copy(crop = next, size = size * grown)
+    }
+
+    /**
+     * An eraser stroke as it is kept: in fractions of the whole image (width of its width), so that cropping again
+     * leaves the holes where they were. [stroke] is measured from the center of what is shown, in units of its width.
+     */
+    fun kept(stroke: InkStroke): InkStroke {
+        val w = crop.right - crop.left
+        val h = crop.bottom - crop.top
+        return stroke.copy(
+            width = stroke.width * w,
+            points = stroke.points.map { (x, y) -> Pair(crop.left + (x + 0.5f) * w, crop.top + (y * shownRatio + 0.5f) * h) },
+        )
+    }
+
+    /** The reverse of [kept]. */
+    fun local(stroke: InkStroke): InkStroke {
+        val w = (crop.right - crop.left).coerceAtLeast(0.001f)
+        val h = (crop.bottom - crop.top).coerceAtLeast(0.001f)
+        return stroke.copy(
+            width = stroke.width / w,
+            points = stroke.points.map { (x, y) -> Pair((x - crop.left) / w - 0.5f, ((y - crop.top) / h - 0.5f) / shownRatio) },
+        )
+    }
 }
 
-internal enum class EraseMode(val label: String) { Layer("Layer"), Image("Image"), All("All") }
+/**
+ * One row above the photo: a drawing, a text when [note] is set, or an image when [picture] is. The [strokes] of a
+ * text or an image are what was erased from it.
+ */
+internal data class Layer(
+    val id: Long,
+    val strokes: List<InkStroke> = emptyList(),
+    val note: TextNote? = null,
+    val picture: Picture? = null,
+) {
+    val isDrawing: Boolean get() = note == null && picture == null
+}
+
+/** The photo itself, in the list of layers: always at the bottom. */
+internal const val PHOTO_LAYER = 0L
+
+internal enum class EraseMode(val label: String) { Layer("This layer"), All("All") }
+
+/** The list with [layer] put just above the layer [under], or at the bottom when that is the photo. */
+internal fun List<Layer>.inserted(layer: Layer, under: Long): List<Layer> {
+    val at = if (under == PHOTO_LAYER) 0 else indexOfFirst { it.id == under }.let { if (it < 0) size else it + 1 }
+    return toMutableList().also { it.add(at, layer) }
+}
 
 internal fun List<Layer>.nextId(): Long = (maxOfOrNull { it.id } ?: 0L) + 1
 
@@ -58,16 +125,25 @@ internal fun List<Layer>.moved(id: Long, places: Int): List<Layer> {
 }
 
 /**
- * A point of the screen picture, seen from a text: relative to its center, turned back by its rotation and counted in
- * units of its size. [width] and [height] are the shown picture's sides divided by its shorter side.
+ * A point of the screen picture, seen from a text or an image: relative to its center, turned back by its [rotation]
+ * and counted in units of its [size]. [width] and [height] are the shown picture's sides divided by its shorter side.
  */
-internal fun toTextSpace(u: Float, v: Float, centerU: Float, centerV: Float, note: TextNote, width: Float, height: Float): Pair<Float, Float> {
+internal fun toLayerSpace(
+    u: Float,
+    v: Float,
+    centerU: Float,
+    centerV: Float,
+    rotation: Float,
+    size: Float,
+    width: Float,
+    height: Float,
+): Pair<Float, Float> {
     val dx = (u - centerU) * width
     val dy = (v - centerV) * height
-    val angle = Math.toRadians(-note.rotation.toDouble())
+    val angle = Math.toRadians(-rotation.toDouble())
     val x = dx * cos(angle) - dy * sin(angle)
     val y = dx * sin(angle) + dy * cos(angle)
-    return Pair((x / note.size).toFloat(), (y / note.size).toFloat())
+    return Pair((x / size).toFloat(), (y / size).toFloat())
 }
 
 /** Undo and redo over whole states. [record] takes each state that is worth coming back to. */

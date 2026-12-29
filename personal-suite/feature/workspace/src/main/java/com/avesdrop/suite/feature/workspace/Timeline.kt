@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.workspace
 
+import com.avesdrop.suite.core.design.edgeScroll
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -126,7 +127,26 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
     val soundTop = rowsTop + rowsHeight + 4.dp
     val rowScroll = rememberScrollState()
     // The first row stays in view when rows come and go: it is the lowest of the picture's and the highest of the sounds'.
-    LaunchedEffect(rows, open) { rowScroll.scrollTo(if (open) 0 else Int.MAX_VALUE) }
+    // So does the row of the selected clip, which is followed when the clip is moved to another one.
+    val screen = LocalDensity.current
+    val rowPx = with(screen) { rowStep.roundToPx() }
+    val viewPx = with(screen) { rowsHeight.roundToPx() }
+    val chosenRow = shown.firstOrNull { it.id == state.selectedClip }?.row
+    val rowTop = chosenRow?.let { rowPx * (if (open) it else rows - 1 - it) }
+    var laidOut by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
+    LaunchedEffect(rows, open, state.selectedClip, rowTop) {
+        withFrameNanos { } // the rows have their new height after this
+        val changed = laidOut != (rows to open)
+        laidOut = rows to open
+        if (changed) rowScroll.scrollTo(if (open) 0 else Int.MAX_VALUE)
+        if (rowTop != null) {
+            if (rowTop < rowScroll.value) {
+                rowScroll.animateScrollTo(rowTop)
+            } else if (rowTop + rowPx > rowScroll.value + viewPx) {
+                rowScroll.animateScrollTo(rowTop + rowPx - viewPx)
+            }
+        }
+    }
 
     BoxWithConstraints(
         modifier

@@ -70,7 +70,7 @@ internal fun AdjustPanel(clip: Clip, look: Look, onChange: (Look) -> Unit, onCan
     }
 }
 
-private val CROP_SHAPES = listOf("1:1" to 1f, "9:16" to 9f / 16f, "16:9" to 16f / 9f, "4:3" to 4f / 3f, "3:4" to 3f / 4f)
+internal val CROP_SHAPES = listOf("1:1" to 1f, "9:16" to 9f / 16f, "16:9" to 16f / 9f, "4:3" to 4f / 3f, "3:4" to 3f / 4f)
 
 /** Crops one clip. The picture is shown as turned and mirrored; drag a corner, or the frame itself. */
 @Composable
@@ -131,7 +131,7 @@ internal fun CropDialog(clip: Clip, timeMs: Long, onDismiss: () -> Unit, onApply
 
 /** The frame over the picture. [shape] is its locked width / height in fractions of the picture, or null. */
 @Composable
-private fun CropFrame(crop: CropFractions, shape: Float?, onChange: (CropFractions) -> Unit, modifier: Modifier) {
+internal fun CropFrame(crop: CropFractions, shape: Float?, onChange: (CropFractions) -> Unit, modifier: Modifier) {
     // The gesture handler lives across recompositions, so it reads these through State.
     val latest by rememberUpdatedState(crop)
     val latestShape by rememberUpdatedState(shape)

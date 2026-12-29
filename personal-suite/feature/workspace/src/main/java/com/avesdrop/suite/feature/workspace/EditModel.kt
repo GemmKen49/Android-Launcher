@@ -1,5 +1,9 @@
 package com.avesdrop.suite.feature.workspace
 
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.graphics.ColorMatrixColorFilter
+import kotlin.math.roundToInt
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -14,7 +18,8 @@ import org.json.JSONObject
  * Everything the Editor does to one photo, as settings rather than pixels, so an edit can be saved while you do
  * something else and picked up again. Order of work: color, erasing and the layers, then rotate and flip, then crop.
  * [crop] is in the rotated/flipped picture. [erased] is what was rubbed out of the photo itself and [layers] lie over
- * it, the first at the bottom.
+ * it, the first at the bottom. A canvas of [canvasWidth] x [canvasHeight] pixels (0 = none) replaces the crop as what
+ * is exported, with the photo placed on it (see [canvasRegion]).
  */
 internal data class EditRecipe(
     val path: String,
@@ -27,6 +32,11 @@ internal data class EditRecipe(
     val filter: String = "", // see Look
     val erased: List<InkStroke> = emptyList(),
     val layers: List<Layer> = emptyList(),
+    val canvasWidth: Int = 0,
+    val canvasHeight: Int = 0,
+    val photoScale: Float = 1f,
+    val photoX: Float = 0f,
+    val photoY: Float = 0f,
 ) {
     val look: Look get() = Look(filter, brightness, contrast, saturation)
     val hasAdjustments: Boolean get() = !look.isPlain
@@ -34,7 +44,7 @@ internal data class EditRecipe(
 
     /** True once something was changed, so replacing this edit by another one should ask first. */
     val isChanged: Boolean
-        get() = turns != 0 || flip || crop != CropFractions(0f, 0f, 1f, 1f) || hasAdjustments || hasAnnotations
+        get() = turns != 0 || flip || crop != CropFractions(0f, 0f, 1f, 1f) || hasAdjustments || hasAnnotations || canvasWidth > 0
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -100,11 +110,41 @@ private fun noteOf(o: JSONObject): TextNote = TextNote(
     face = faceOf(o),
 )
 
+private fun pictureJson(picture: Picture): JSONObject = JSONObject()
+    .put("path", picture.path).put("x", picture.x.toDouble()).put("y", picture.y.toDouble())
+    .put("s", picture.size.toDouble()).put("a", picture.ratio.toDouble()).put("r", picture.rotation.toDouble())
+    .put("crop", floats(picture.crop.left, picture.crop.top, picture.crop.right, picture.crop.bottom))
+    .put("f", picture.frame)
+    .put("brightness", picture.look.brightness.toDouble()).put("contrast", picture.look.contrast.toDouble())
+    .put("saturation", picture.look.saturation.toDouble()).put("filter", picture.look.filter)
+
+private fun cropOf(array: JSONArray): CropFractions = CropFractions(
+    array.getDouble(0).toFloat(), array.getDouble(1).toFloat(), array.getDouble(2).toFloat(), array.getDouble(3).toFloat(),
+)
+
+private fun pictureOf(o: JSONObject): Picture = Picture(
+    path = o.getString("path"),
+    x = o.getDouble("x").toFloat(),
+    y = o.getDouble("y").toFloat(),
+    size = o.getDouble("s").toFloat(),
+    ratio = o.getDouble("a").toFloat(),
+    rotation = o.optDouble("r", 0.0).toFloat(),
+    crop = cropOf(o.getJSONArray("crop")),
+    frame = o.optInt("f", -1),
+    look = Look(
+        o.optString("filter"),
+        o.optDouble("brightness", 0.0).toFloat(),
+        o.optDouble("contrast", 1.0).toFloat(),
+        o.optDouble("saturation", 1.0).toFloat(),
+    ),
+)
+
 internal fun EditRecipe.toJson(): String {
     val layerArray = JSONArray()
     for (layer in layers) {
         val o = JSONObject().put("id", layer.id).put("strokes", strokesJson(layer.strokes))
         layer.note?.let { o.put("note", noteJson(it)) }
+        layer.picture?.let { o.put("picture", pictureJson(it)) }
         layerArray.put(o)
     }
     return JSONObject()
@@ -118,6 +158,11 @@ internal fun EditRecipe.toJson(): String {
         .put("filter", filter)
         .put("erased", strokesJson(erased))
         .put("layers", layerArray)
+        .put("canvasW", canvasWidth)
+        .put("canvasH", canvasHeight)
+        .put("photoScale", photoScale.toDouble())
+        .put("photoX", photoX.toDouble())
+        .put("photoY", photoY.toDouble())
         .toString()
 }
 
@@ -142,7 +187,12 @@ internal fun decodeRecipe(json: String): EditRecipe {
     } else {
         List(array.length()) { i ->
             val layer = array.getJSONObject(i)
-            Layer(layer.getLong("id"), strokesOf(layer.optJSONArray("strokes")), layer.optJSONObject("note")?.let { noteOf(it) })
+            Layer(
+                layer.getLong("id"),
+                strokesOf(layer.optJSONArray("strokes")),
+                layer.optJSONObject("note")?.let { noteOf(it) },
+                layer.optJSONObject("picture")?.let { pictureOf(it) },
+            )
         }
     }
     return EditRecipe(
@@ -158,6 +208,11 @@ internal fun decodeRecipe(json: String): EditRecipe {
         filter = o.optString("filter"),
         erased = strokesOf(o.optJSONArray("erased")),
         layers = layers,
+        canvasWidth = o.optInt("canvasW"),
+        canvasHeight = o.optInt("canvasH"),
+        photoScale = o.optDouble("photoScale", 1.0).toFloat(),
+        photoX = o.optDouble("photoX", 0.0).toFloat(),
+        photoY = o.optDouble("photoY", 0.0).toFloat(),
     )
 }
 
@@ -293,19 +348,55 @@ private fun drawNote(canvas: Canvas, note: TextNote, erased: List<InkStroke>) {
     for (stroke in erased) drawStroke(canvas, stroke, stroke.points.map { PointF(it.first, it.second) }, stroke.width, paint)
 }
 
+/** The image of a picture layer: its part that is shown, [Picture.size] units wide around the origin. */
+private fun drawPicture(canvas: Canvas, picture: Picture, bitmap: Bitmap?, erased: List<InkStroke>) {
+    // The canvas is at the picture's center, turned with it; one unit is its width.
+    val half = 0.5f / picture.shownRatio
+    if (bitmap != null) {
+        val crop = picture.crop
+        val source = Rect(
+            (crop.left * bitmap.width).roundToInt(),
+            (crop.top * bitmap.height).roundToInt(),
+            (crop.right * bitmap.width).roundToInt(),
+            (crop.bottom * bitmap.height).roundToInt(),
+        )
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if (!picture.look.isPlain) paint.colorFilter = ColorMatrixColorFilter(lookMatrix(picture.look))
+        canvas.drawBitmap(bitmap, source, RectF(-0.5f, -half, 0.5f, half), paint)
+    }
+    val paint = linePaint()
+    for (stroke in erased) {
+        val local = picture.local(stroke)
+        drawStroke(canvas, local, local.points.map { PointF(it.first, it.second) }, local.width, paint)
+    }
+}
+
 /**
  * Draws the layers of [recipe], bottom first. [toPx] turns a point of the shown picture (0..1 each way) into canvas
- * pixels, and [unit] is the length in pixels of the picture's shorter side, which sizes lines and text.
+ * pixels, [unit] is the length in pixels of the picture's shorter side, which sizes lines and text, [area] is all of
+ * what can be drawn on, and [pictures] gives the image of a picture layer (null while it is not there).
  */
-internal fun drawLayers(canvas: Canvas, recipe: EditRecipe, toPx: (Float, Float) -> PointF, unit: Float) {
-    val from = toPx(0f, 0f)
-    val to = toPx(1f, 1f)
-    val area = RectF(from.x, from.y, to.x, to.y)
+internal fun drawLayers(
+    canvas: Canvas,
+    recipe: EditRecipe,
+    toPx: (Float, Float) -> PointF,
+    unit: Float,
+    area: RectF,
+    pictures: (Picture) -> Bitmap?,
+) {
     for (layer in recipe.layers) {
         // Each layer on a sheet of its own, so that its eraser takes nothing from what lies below.
         val saved = canvas.saveLayer(area, null)
         val note = layer.note
-        if (note == null) {
+        val picture = layer.picture
+        if (picture != null) {
+            val (u, v) = mapToDisplay(picture.x, picture.y, recipe.turns, recipe.flip)
+            val at = toPx(u, v)
+            canvas.translate(at.x, at.y)
+            canvas.rotate(picture.rotation)
+            canvas.scale(picture.size * unit, picture.size * unit)
+            drawPicture(canvas, picture, pictures(picture), layer.strokes)
+        } else if (note == null) {
             drawStrokes(canvas, layer.strokes, recipe, toPx, unit)
         } else {
             val (u, v) = mapToDisplay(note.x, note.y, recipe.turns, recipe.flip)

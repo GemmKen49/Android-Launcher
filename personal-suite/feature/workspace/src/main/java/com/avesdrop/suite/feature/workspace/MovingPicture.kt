@@ -40,6 +40,13 @@ internal class MovingPicture(private val animation: Animation) {
     /** Which frame shows [timeMs] into the clip. */
     fun indexAt(timeMs: Long): Int = animation.frameAt(timeMs.coerceAtLeast(0L) % animation.durationMs)
 
+    val count: Int get() = animation.count
+
+    /** Frame number [index], as a picture of its own. */
+    @Synchronized
+    fun frame(index: Int): Bitmap =
+        Bitmap.createBitmap(animation.picture(index.coerceIn(0, animation.count - 1)), animation.width, animation.height, Bitmap.Config.ARGB_8888)
+
     /** The picture [timeMs] into the clip. */
     @Synchronized
     fun frameAt(timeMs: Long): Bitmap {

@@ -1,5 +1,7 @@
 package com.avesdrop.suite.feature.workspace
 
+import androidx.activity.compose.BackHandler
+import com.avesdrop.suite.core.design.edgeScroll
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.runtime.withFrameNanos
@@ -112,9 +114,13 @@ private enum class Handle(
 
 private fun clamp(value: Float, low: Float, high: Float): Float = max(low, min(value, high))
 
+private val WHOLE = Region(0f, 0f, 1f, 1f)
+private const val FIT = 0.92f // a little room around what is fitted, to take hold of its edges
+
 /**
- * The crop frame. It is kept as fractions of the image; the image is shown centered and fitted in a view of
- * [viewW] x [viewH], so view pixels and image pixels differ by one uniform scale and ratios carry over unchanged.
+ * The view and the crop frame. The frame is kept as fractions of the image. The part of the image (or around it) that
+ * [focus] names is fitted in a view of [viewW] x [viewH] and can be zoomed and moved from there; view pixels and image
+ * pixels differ by one uniform scale, so ratios carry over unchanged.
  * Gesture lambdas read this object (not captured copies), so they always see the latest values.
  */
 private class CropState(width: Int, height: Int) {
@@ -137,19 +143,40 @@ private class CropState(width: Int, height: Int) {
     var panX by mutableFloatStateOf(0f)
     var panY by mutableFloatStateOf(0f)
 
-    private val fitScale: Float
-        get() = if (viewW <= 0f || viewH <= 0f) 0f else min(viewW / imgW, viewH / imgH)
+    /** What is kept fitted in the middle of the view, in fractions of the image. */
+    var focus: () -> Region = { WHOLE }
+
+    private fun fitScale(region: Region): Float =
+        if (viewW <= 0f || viewH <= 0f) 0f else FIT * min(viewW / (region.width * imgW), viewH / (region.height * imgH))
 
     /** Where the image sits in the view, including zoom and pan. */
     val bounds: Rect
         get() {
-            val s = fitScale * zoom
+            val region = focus()
+            val s = fitScale(region) * zoom
             val w = imgW * s
             val h = imgH * s
-            val x = (viewW - w) / 2f + panX
-            val y = (viewH - h) / 2f + panY
+            val x = viewW / 2f + panX - (region.left + region.width / 2f) * w
+            val y = viewH / 2f + panY - (region.top + region.height / 2f) * h
             return Rect(x, y, x + w, y + h)
         }
+
+    /** Where a part of the image (in fractions) sits in the view. */
+    fun onView(region: Region): Rect {
+        val b = bounds
+        return Rect(
+            b.left + region.left * b.width, b.top + region.top * b.height,
+            b.left + region.right * b.width, b.top + region.bottom * b.height,
+        )
+    }
+
+    val moved: Boolean get() = zoom != 1f || panX != 0f || panY != 0f
+
+    fun resetView() {
+        zoom = 1f
+        panX = 0f
+        panY = 0f
+    }
 
     /** Starts over on an image of the given shown size: full frame, free shape, no zoom. */
     fun reset(width: Int, height: Int) {
@@ -166,9 +193,11 @@ private class CropState(width: Int, height: Int) {
     }
 
     private fun clampPan() {
-        val s = fitScale * zoom
-        val maxX = max(0f, (imgW * s - viewW) / 2f)
-        val maxY = max(0f, (imgH * s - viewH) / 2f)
+        // Free to move, but never so far that all of it is out of sight.
+        val region = focus()
+        val s = fitScale(region) * zoom
+        val maxX = (region.width * imgW * s + viewW) / 2f * 0.85f
+        val maxY = (region.height * imgH * s + viewH) / 2f * 0.85f
         panX = panX.coerceIn(-maxX, maxX)
         panY = panY.coerceIn(-maxY, maxY)
     }
@@ -182,7 +211,7 @@ private class CropState(width: Int, height: Int) {
     /** Pinch: zoom by [change] around [centroid] and move by [pan]. The frame stays on the same part of the image. */
     fun zoomBy(change: Float, pan: Offset, centroid: Offset) {
         val old = zoom
-        val next = (old * change).coerceIn(1f, 8f)
+        val next = (old * change).coerceIn(0.2f, 8f)
         val ratio = next / old
         val cx = viewW / 2f
         val cy = viewH / 2f
@@ -335,14 +364,29 @@ private val PRESETS = listOf(
 
 
 internal enum class EditTool(val label: String, val icon: Int) {
+    Layers("Layers", R.drawable.ic_ws_layers),
     Crop("Crop", R.drawable.ic_ws_crop),
     Adjust("Adjust", R.drawable.ic_ws_adjust),
     Draw("Draw", R.drawable.ic_ws_brush),
     Erase("Eraser", R.drawable.ic_ws_eraser),
-    Layers("Layers", R.drawable.ic_ws_layers),
+    Text("Text", R.drawable.ic_ws_text),
+}
+
+/** What Edit offers for the selected layer; null is the photo. */
+private fun toolsFor(layer: Layer?): List<EditTool> = when {
+    layer == null || layer.picture != null -> listOf(EditTool.Crop, EditTool.Adjust, EditTool.Draw, EditTool.Erase)
+    layer.isDrawing -> listOf(EditTool.Draw, EditTool.Erase)
+    else -> listOf(EditTool.Text, EditTool.Erase)
 }
 
 private val TEXT_SHARE = 0.02f..0.4f // a text's size as a part of the photo's shorter side
+private val PICTURE_SHARE = 0.03f..6f // an image's width, likewise
+private val PHOTO_SCALE = 0.05f..10f // the photo's size on a canvas
+
+/** Where something that can be taken hold of sits in the view. */
+private class ViewBox(val center: Offset, val half: Size, val rotation: Float)
+
+private fun pictureKey(picture: Picture): String = "${picture.frame}:${picture.path}"
 
 /**
  * The Editor for one photo. Everything you do lives in [recipe] (settings, not pixels), which the caller keeps, so
@@ -421,14 +465,14 @@ private fun EditorBody(
         if (state.fractions() != latest.crop) latestOnRecipe(latest.copy(crop = state.fractions()))
     }
 
-    var tool by rememberSaveable { mutableStateOf(EditTool.Crop) }
+    var tool by rememberSaveable { mutableStateOf(EditTool.Layers) }
     var selectedPreset by remember { mutableStateOf("Free") }
     var brushColor by remember { mutableIntStateOf(0xFFFF3B30.toInt()) }
     var brushOpacity by remember { mutableFloatStateOf(1f) }
     var brushSize by remember { mutableFloatStateOf(0.012f) }
     var eraseMode by remember { mutableStateOf(EraseMode.Layer) }
     var eraserSize by remember { mutableFloatStateOf(0.04f) }
-    var selected by remember { mutableStateOf(-1L) }
+    var selected by remember { mutableStateOf(PHOTO_LAYER) }
     var currentStroke by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     val brushPreview = remember { BrushPreview() }
     var finger by remember { mutableStateOf<Offset?>(null) }
@@ -438,6 +482,10 @@ private fun EditorBody(
     var comparing by remember { mutableStateOf(false) }
     var gesturing by remember { mutableStateOf(false) }
     var askHowToSave by remember { mutableStateOf(false) }
+    var addingPicture by remember { mutableStateOf(false) }
+    var framing by remember { mutableStateOf<String?>(null) } // an animated image whose frame is being chosen
+    var croppingPicture by remember { mutableStateOf<Long?>(null) }
+    var askCanvas by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     val savingNow by rememberUpdatedState(saving)
     DisposableEffect(saving) {
@@ -469,6 +517,32 @@ private fun EditorBody(
 
     val shown = remember(preview, recipe.turns, recipe.flip) { orient(preview.source, recipe.turns, recipe.flip) }
 
+    // A layer that was deleted or undone away leaves the photo selected.
+    if (selected != PHOTO_LAYER && recipe.layers.none { it.id == selected }) selected = PHOTO_LAYER
+    val chosen = recipe.layers.firstOrNull { it.id == selected }
+    // The tool in use, which has to be one the selected layer has. An image's crop is a screen of its own.
+    val mode = when {
+        tool == EditTool.Layers -> tool
+        tool in toolsFor(chosen) && !(tool == EditTool.Crop && chosen != null) -> tool
+        chosen?.picture != null -> EditTool.Adjust
+        else -> toolsFor(chosen).first()
+    }
+    val cropping = mode == EditTool.Crop
+    state.focus = {
+        if (cropping) WHOLE else latest.canvasRegion(state.imgW.toFloat(), state.imgH.toFloat())
+    }
+    BackHandler(enabled = mode != EditTool.Layers && !saving) { tool = EditTool.Layers }
+
+    val pictures = remember { mutableStateMapOf<String, Bitmap>() }
+    val wanted = recipe.layers.mapNotNull { it.picture }
+    LaunchedEffect(wanted.map { pictureKey(it) }.toSet()) {
+        for (picture in wanted) {
+            val name = pictureKey(picture)
+            if (name in pictures) continue
+            withContext(Dispatchers.IO) { decodePicture(picture, 2048) }?.let { pictures[name] = it }
+        }
+    }
+
     /** Turns or flips the picture; [crop] is the part that was kept, as it lies afterwards. */
     fun applyOrientation(newTurns: Int, newFlip: Boolean, crop: CropFractions) {
         val turns = ((newTurns % 4) + 4) % 4
@@ -484,8 +558,9 @@ private fun EditorBody(
     /** A point of the view as a point of the shown picture, 0..1 each way. */
     fun onScreen(point: Offset): Pair<Float, Float> {
         val b = state.bounds
-        val u = if (b.width > 0f) ((point.x - b.left) / b.width).coerceIn(0f, 1f) else 0f
-        val v = if (b.height > 0f) ((point.y - b.top) / b.height).coerceIn(0f, 1f) else 0f
+        // Not held inside the photo: a canvas reaches past it.
+        val u = if (b.width > 0f) (point.x - b.left) / b.width else 0f
+        val v = if (b.height > 0f) (point.y - b.top) / b.height else 0f
         return Pair(u, v)
     }
 
@@ -495,64 +570,129 @@ private fun EditorBody(
         return mapToSource(u, v, latest.turns, latest.flip)
     }
 
-    /** Where a text sits in the view: its center and the half sides of its box. */
-    fun boxOf(r: EditRecipe, note: TextNote): Pair<Offset, Size> {
+    /** Where a text or an image sits in the view: its center, the half sides of its box and how far it is turned. */
+    fun boxOf(r: EditRecipe, layer: Layer): ViewBox? {
         val b = state.bounds
-        val (u, v) = mapToDisplay(note.x, note.y, r.turns, r.flip)
-        val (w, h) = textExtent(note)
-        val unit = note.size * min(b.width, b.height)
-        return Pair(Offset(b.left + u * b.width, b.top + v * b.height), Size(w * unit / 2, h * unit / 2))
+        val unit = min(b.width, b.height)
+        layer.note?.let { note ->
+            val (u, v) = mapToDisplay(note.x, note.y, r.turns, r.flip)
+            val (w, h) = textExtent(note)
+            val side = note.size * unit
+            return ViewBox(Offset(b.left + u * b.width, b.top + v * b.height), Size(w * side / 2, h * side / 2), note.rotation)
+        }
+        layer.picture?.let { picture ->
+            val (u, v) = mapToDisplay(picture.x, picture.y, r.turns, r.flip)
+            val side = picture.size * unit
+            return ViewBox(
+                Offset(b.left + u * b.width, b.top + v * b.height),
+                Size(side / 2, side / 2 / picture.shownRatio),
+                picture.rotation,
+            )
+        }
+        return null
     }
 
-    fun textAt(point: Offset, reach: Float): Layer? = latest.layers.lastOrNull { layer ->
-        val note = layer.note ?: return@lastOrNull false
-        val (center, half) = boxOf(latest, note)
-        insideTurned(point.x - center.x, point.y - center.y, max(half.width, reach), max(half.height, reach), note.rotation)
+    /** The photo's box; it can be taken hold of only on a canvas. */
+    fun photoBox(r: EditRecipe): ViewBox {
+        val at = state.onView(Region(r.crop.left, r.crop.top, r.crop.right, r.crop.bottom))
+        return ViewBox(at.center, Size(at.width / 2, at.height / 2), 0f)
     }
 
-    fun knobAt(center: Offset, half: Size, rotation: Float, up: Boolean): Offset {
-        val (x, y) = turned(half.width, if (up) -half.height else half.height, rotation)
-        return Offset(center.x + x, center.y + y)
+    fun selectedBox(r: EditRecipe): ViewBox? {
+        val layer = r.layers.firstOrNull { it.id == selected }
+        return if (layer != null) boxOf(r, layer) else if (selected == PHOTO_LAYER && r.hasCanvas) photoBox(r) else null
+    }
+
+    fun contains(box: ViewBox, point: Offset, reach: Float): Boolean = insideTurned(
+        point.x - box.center.x, point.y - box.center.y,
+        max(box.half.width, reach), max(box.half.height, reach), box.rotation,
+    )
+
+    /** The top layer under [point]: a text or an image, or the photo, or nothing. */
+    fun layerAt(point: Offset, reach: Float): Long? =
+        latest.layers.lastOrNull { layer -> boxOf(latest, layer)?.let { contains(it, point, reach) } == true }?.id
+            ?: PHOTO_LAYER.takeIf { contains(photoBox(latest), point, 0f) }
+
+    fun knobAt(box: ViewBox, up: Boolean): Offset {
+        val (x, y) = turned(box.half.width, if (up) -box.half.height else box.half.height, box.rotation)
+        return Offset(box.center.x + x, box.center.y + y)
     }
 
     fun updateNote(id: Long, change: (TextNote) -> TextNote) {
         latestOnRecipe(latest.copy(layers = latest.layers.updated(id) { it.copy(note = it.note?.let(change)) }))
     }
 
-    /** A stroke of the eraser as [layer] keeps it: a text's holes are relative to the text. */
+    fun updatePicture(id: Long, change: (Picture) -> Picture) {
+        latestOnRecipe(latest.copy(layers = latest.layers.updated(id) { it.copy(picture = it.picture?.let(change)) }))
+    }
+
+    /** A stroke of the eraser as [layer] keeps it: the holes of a text or an image are relative to it. */
     fun erasedFrom(r: EditRecipe, layer: Layer, stroke: InkStroke): Layer {
-        val note = layer.note ?: return layer.copy(strokes = layer.strokes + stroke)
+        val note = layer.note
+        val picture = layer.picture
+        if (note == null && picture == null) return layer.copy(strokes = layer.strokes + stroke)
         val width = shownWidth(r.turns).toFloat()
         val height = shownHeight(r.turns).toFloat()
         val short = min(width, height)
-        val (cu, cv) = mapToDisplay(note.x, note.y, r.turns, r.flip)
-        val local = stroke.points.map { (x, y) ->
-            val (u, v) = mapToDisplay(x, y, r.turns, r.flip)
-            toTextSpace(u, v, cu, cv, note, width / short, height / short)
+        val x = note?.x ?: picture!!.x
+        val y = note?.y ?: picture!!.y
+        val rotation = note?.rotation ?: picture!!.rotation
+        val size = note?.size ?: picture!!.size
+        val (cu, cv) = mapToDisplay(x, y, r.turns, r.flip)
+        val local = stroke.points.map { (px, py) ->
+            val (u, v) = mapToDisplay(px, py, r.turns, r.flip)
+            toLayerSpace(u, v, cu, cv, rotation, size, width / short, height / short)
         }
-        return layer.copy(strokes = layer.strokes + stroke.copy(width = stroke.width / note.size, points = local))
+        val near = stroke.copy(width = stroke.width / size, points = local)
+        return layer.copy(strokes = layer.strokes + (picture?.kept(near) ?: near))
     }
 
     /** [r] with the brush or eraser having gone over [points], and the layer that is selected afterwards. */
     fun stroked(r: EditRecipe, points: List<Pair<Float, Float>>): Pair<EditRecipe, Long> {
-        if (tool == EditTool.Erase) {
+        if (mode == EditTool.Erase) {
             val stroke = InkStroke(0, eraserSize, points, erase = true)
-            val result = when (eraseMode) {
-                EraseMode.Layer -> r.copy(layers = r.layers.updated(selected) { erasedFrom(r, it, stroke) })
-                EraseMode.Image -> r.copy(erased = r.erased + stroke)
-                EraseMode.All -> r.copy(erased = r.erased + stroke, layers = r.layers.map { erasedFrom(r, it, stroke) })
+            val result = when {
+                eraseMode == EraseMode.All ->
+                    r.copy(erased = r.erased + stroke, layers = r.layers.map { erasedFrom(r, it, stroke) })
+                selected == PHOTO_LAYER -> r.copy(erased = r.erased + stroke)
+                else -> r.copy(layers = r.layers.updated(selected) { erasedFrom(r, it, stroke) })
             }
             return Pair(result, selected)
         }
         val color = (brushColor and 0xFFFFFF) or ((brushOpacity * 255).roundToInt().coerceIn(1, 255) shl 24)
         val stroke = InkStroke(color, brushSize, points)
-        val drawing = r.layers.firstOrNull { it.id == selected && !it.isText }
+        val drawing = r.layers.firstOrNull { it.id == selected && it.isDrawing }
         return if (drawing != null) {
             Pair(r.copy(layers = r.layers.updated(drawing.id) { it.copy(strokes = it.strokes + stroke) }), drawing.id)
         } else {
-            // With no drawing selected, one is started on top.
+            // On the photo or an image, the lines go on a new drawing just above it.
             val id = r.layers.nextId()
-            Pair(r.copy(layers = r.layers + Layer(id, listOf(stroke))), id)
+            Pair(r.copy(layers = r.layers.inserted(Layer(id, listOf(stroke)), selected)), id)
+        }
+    }
+
+    /** Puts an image in the middle of what gets exported, half as wide as that or as high, whichever is less. */
+    fun addPicture(file: String, frame: Int) {
+        scope.launch {
+            val probe = Picture(file, 0f, 0f, 1f, 1f, frame = frame)
+            val bitmap = withContext(Dispatchers.IO) { decodePicture(probe, 2048) }
+            if (bitmap == null) {
+                Toast.makeText(context, "That image can't be opened", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            pictures[pictureKey(probe)] = bitmap
+            val r = latest
+            val width = shownWidth(r.turns).toFloat()
+            val height = shownHeight(r.turns).toFloat()
+            val region = r.canvasRegion(width, height)
+            val ratio = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)
+            val wide = 0.5f * min(region.width * width, region.height * height * ratio)
+            val (x, y) = mapToSource(region.left + region.width / 2f, region.top + region.height / 2f, r.turns, r.flip)
+            val id = r.layers.nextId()
+            val size = (wide / min(width, height)).coerceIn(PICTURE_SHARE)
+            latestOnRecipe(r.copy(layers = r.layers + Layer(id, picture = Picture(file, x, y, size, ratio, frame = frame))))
+            selected = id
+            tool = EditTool.Layers
         }
     }
 
@@ -560,10 +700,6 @@ private fun EditorBody(
         val points = currentStroke
         currentStroke = emptyList()
         if (points.isEmpty()) return
-        if (tool == EditTool.Erase && eraseMode == EraseMode.Layer && latest.layers.none { it.id == selected }) {
-            Toast.makeText(context, "Choose a layer to erase from first", Toast.LENGTH_SHORT).show()
-            return
-        }
         val (result, id) = stroked(latest, points)
         selected = id
         latestOnRecipe(result)
@@ -637,8 +773,8 @@ private fun EditorBody(
                         state.viewW = it.width.toFloat()
                         state.viewH = it.height.toFloat()
                     }
-                    .pointerInput(state, tool) {
-                        when (tool) {
+                    .pointerInput(state, mode) {
+                        when (mode) {
                             EditTool.Crop -> {
                                 var handle = Handle.None
                                 fun end() {
@@ -672,32 +808,36 @@ private fun EditorBody(
                                 onDragEnd = { commitStroke() },
                                 onDragCancel = { currentStroke = emptyList() }, // a second finger landed: that was a zoom
                             )
-                            EditTool.Layers -> {
-                                // 0 moves the text, 1 resizes it, 2 turns it.
+                            EditTool.Layers, EditTool.Text -> {
+                                // 0 moves it, 1 resizes it, 2 turns it.
                                 var grab = 0
-                                var target: Layer? = null
+                                var target: Long? = null
+                                var from = latest // as it was when the drag began
                                 var start = Offset.Zero
                                 var at = Offset.Zero
                                 detectDragGestures(
                                     onDragStart = { point ->
                                         val reach = 24.dp.toPx()
+                                        from = latest
                                         start = point
                                         at = point
                                         grab = 0
                                         target = null
-                                        val chosen = latest.layers.firstOrNull { it.id == selected }
-                                        chosen?.note?.let { note ->
-                                            val (center, half) = boxOf(latest, note)
-                                            if ((point - knobAt(center, half, note.rotation, false)).getDistance() < reach) {
+                                        selectedBox(latest)?.let { box ->
+                                            if ((point - knobAt(box, false)).getDistance() < reach) {
                                                 grab = 1
-                                                target = chosen
-                                            } else if ((point - knobAt(center, half, note.rotation, true)).getDistance() < reach) {
+                                                target = selected
+                                            } else if (selected != PHOTO_LAYER && (point - knobAt(box, true)).getDistance() < reach) {
                                                 grab = 2
-                                                target = chosen
+                                                target = selected
                                             }
                                         }
-                                        if (target == null) target = textAt(point, reach)
-                                        target?.let { selected = it.id }
+                                        if (target == null) {
+                                            target = layerAt(point, reach)
+                                            // Without a canvas the photo stays put, and dragging it moves the view.
+                                            if (target == PHOTO_LAYER && (!latest.hasCanvas || mode == EditTool.Text)) target = null
+                                        }
+                                        target?.let { selected = it }
                                         gesturing = true
                                     },
                                     onDragEnd = { gesturing = false },
@@ -705,35 +845,64 @@ private fun EditorBody(
                                     onDrag = { change, amount ->
                                         change.consume()
                                         at += amount
-                                        val layer = target
-                                        val note = layer?.note
-                                        if (layer == null || note == null) {
+                                        val id = target
+                                        val b = state.bounds
+                                        if (id == null || b.width <= 0f || b.height <= 0f) {
                                             state.panBy(amount)
+                                        } else if (id == PHOTO_LAYER) {
+                                            // The canvas stays where it is on screen while the photo moves on it.
+                                            val canvas = state.onView(
+                                                latest.canvasRegion(state.imgW.toFloat(), state.imgH.toFloat()),
+                                            )
+                                            if (grab == 1) {
+                                                val middle = canvas.center +
+                                                    Offset(from.photoX * canvas.width, from.photoY * canvas.height)
+                                                val before = (start - middle).getDistance().coerceAtLeast(1f)
+                                                val scale = from.photoScale * (at - middle).getDistance() / before
+                                                latestOnRecipe(latest.copy(photoScale = scale.coerceIn(PHOTO_SCALE)))
+                                            } else {
+                                                latestOnRecipe(
+                                                    latest.copy(
+                                                        photoX = (from.photoX + (at.x - start.x) / canvas.width).coerceIn(-1f, 1f),
+                                                        photoY = (from.photoY + (at.y - start.y) / canvas.height).coerceIn(-1f, 1f),
+                                                    ),
+                                                )
+                                            }
                                         } else {
                                             // Everything is measured from where the drag began.
-                                            val b = state.bounds
-                                            val (center, _) = boxOf(latest, note)
-                                            when (grab) {
-                                                1 -> {
-                                                    val from = hypot(start.x - center.x, start.y - center.y).coerceAtLeast(1f)
-                                                    val size = note.size * hypot(at.x - center.x, at.y - center.y) / from
-                                                    updateNote(layer.id) { it.copy(size = size.coerceIn(TEXT_SHARE)) }
+                                            val layer = from.layers.firstOrNull { it.id == id } ?: return@detectDragGestures
+                                            val box = boxOf(from, layer) ?: return@detectDragGestures
+                                            val grown = (at - box.center).getDistance() /
+                                                (start - box.center).getDistance().coerceAtLeast(1f)
+                                            val turn = Math.toDegrees(
+                                                (atan2(at.y - box.center.y, at.x - box.center.x) -
+                                                    atan2(start.y - box.center.y, start.x - box.center.x)).toDouble(),
+                                            ).toFloat()
+                                            val x = layer.note?.x ?: layer.picture?.x ?: 0f
+                                            val y = layer.note?.y ?: layer.picture?.y ?: 0f
+                                            val (u, v) = mapToDisplay(x, y, from.turns, from.flip)
+                                            val (nx, ny) = mapToSource(
+                                                (u + (at.x - start.x) / b.width).coerceIn(-1f, 2f),
+                                                (v + (at.y - start.y) / b.height).coerceIn(-1f, 2f),
+                                                from.turns,
+                                                from.flip,
+                                            )
+                                            layer.note?.let { note ->
+                                                updateNote(id) {
+                                                    when (grab) {
+                                                        1 -> it.copy(size = (note.size * grown).coerceIn(TEXT_SHARE))
+                                                        2 -> it.copy(rotation = snappedAngle(note.rotation + turn))
+                                                        else -> it.copy(x = nx, y = ny)
+                                                    }
                                                 }
-                                                2 -> {
-                                                    val turn = atan2(at.y - center.y, at.x - center.x) -
-                                                        atan2(start.y - center.y, start.x - center.x)
-                                                    val angle = note.rotation + Math.toDegrees(turn.toDouble()).toFloat()
-                                                    updateNote(layer.id) { it.copy(rotation = snappedAngle(angle)) }
-                                                }
-                                                else -> if (b.width > 0f && b.height > 0f) {
-                                                    val (u, v) = mapToDisplay(note.x, note.y, latest.turns, latest.flip)
-                                                    val (x, y) = mapToSource(
-                                                        (u + (at.x - start.x) / b.width).coerceIn(0f, 1f),
-                                                        (v + (at.y - start.y) / b.height).coerceIn(0f, 1f),
-                                                        latest.turns,
-                                                        latest.flip,
-                                                    )
-                                                    updateNote(layer.id) { it.copy(x = x, y = y) }
+                                            }
+                                            layer.picture?.let { picture ->
+                                                updatePicture(id) {
+                                                    when (grab) {
+                                                        1 -> it.copy(size = (picture.size * grown).coerceIn(PICTURE_SHARE))
+                                                        2 -> it.copy(rotation = snappedAngle(picture.rotation + turn))
+                                                        else -> it.copy(x = nx, y = ny)
+                                                    }
                                                 }
                                             }
                                         }
@@ -748,10 +917,14 @@ private fun EditorBody(
                             )
                         }
                     }
-                    .pointerInput(state, tool) {
+                    .pointerInput(state, mode) {
                         detectTapGestures { offset ->
-                            when (tool) {
-                                EditTool.Layers -> textAt(offset, 24.dp.toPx())?.let { selected = it.id }
+                            when (mode) {
+                                EditTool.Layers, EditTool.Text, EditTool.Adjust ->
+                                    // While a text is being styled, a tap beside it doesn't jump to the photo.
+                                    layerAt(offset, 24.dp.toPx())
+                                        ?.takeIf { mode != EditTool.Text || it != PHOTO_LAYER }
+                                        ?.let { selected = it }
                                 EditTool.Draw, EditTool.Erase -> {
                                     currentStroke = listOf(pointInSource(offset))
                                     commitStroke()
@@ -793,48 +966,72 @@ private fun EditorBody(
                     val drawn = if (currentStroke.isEmpty()) recipe else stroked(recipe, currentStroke).first
                     val toPx = { u: Float, v: Float -> PointF(bnd.left + u * bnd.width, bnd.top + v * bnd.height) }
                     val unit = min(bnd.width, bnd.height)
-                    checkerboard(bnd)
+                    // What gets exported, and the part of it the photo covers.
+                    val out = if (cropping) bnd else state.onView(drawn.canvasRegion(state.imgW.toFloat(), state.imgH.toFloat()))
+                    val kept = if (cropping) bnd else state.onView(Region(drawn.crop.left, drawn.crop.top, drawn.crop.right, drawn.crop.bottom))
+                    checkerboard(out)
                     drawIntoCanvas { canvas ->
                         val native = canvas.nativeCanvas
+                        val all = RectF(0f, 0f, size.width, size.height)
                         val area = RectF(bnd.left, bnd.top, bnd.right, bnd.bottom)
                         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
                         if (drawn.hasAdjustments) paint.colorFilter = ColorMatrixColorFilter(lookMatrix(drawn.look))
-                        val saved = native.saveLayer(area, null)
+                        val saved = native.saveLayer(all, null)
+                        val clipped = native.save()
+                        native.clipRect(kept.left, kept.top, kept.right, kept.bottom)
                         native.drawBitmap(shown, null, area, paint)
+                        native.restoreToCount(clipped)
                         erasePhoto(native, drawn, toPx, unit)
                         native.restoreToCount(saved)
-                        drawLayers(native, drawn, toPx, unit)
+                        drawLayers(native, drawn, toPx, unit, all) { pictures[pictureKey(it)] }
                     }
-                    if (tool == EditTool.Crop) cropFrame(bnd, state.frame)
-                    val note = if (tool == EditTool.Layers) recipe.layers.firstOrNull { it.id == selected }?.note else null
-                    if (note != null) {
-                        val (center, half) = boxOf(recipe, note)
+                    if (cropping) {
+                        cropFrame(bnd, state.frame)
+                    } else {
+                        // Outside the canvas is dimmed: it can be worked in, but isn't saved.
+                        val dim = Color.Black.copy(alpha = 0.65f)
+                        drawRect(dim, Offset.Zero, Size(size.width, out.top.coerceIn(0f, size.height)))
+                        drawRect(dim, Offset(0f, out.bottom), Size(size.width, (size.height - out.bottom).coerceAtLeast(0f)))
+                        drawRect(dim, Offset(0f, out.top), Size(out.left.coerceAtLeast(0f), out.height))
+                        drawRect(dim, Offset(out.right, out.top), Size((size.width - out.right).coerceAtLeast(0f), out.height))
+                        drawRect(Color.White.copy(alpha = 0.7f), out.topLeft, out.size, style = Stroke(1.dp.toPx()))
+                    }
+                    val box = if (mode == EditTool.Layers || mode == EditTool.Text) selectedBox(drawn) else null
+                    if (box != null) {
                         val corners = listOf(-1f to -1f, 1f to -1f, 1f to 1f, -1f to 1f).map { (sx, sy) ->
-                            val (x, y) = turned(half.width * sx, half.height * sy, note.rotation)
-                            Offset(center.x + x, center.y + y)
+                            val (x, y) = turned(box.half.width * sx, box.half.height * sy, box.rotation)
+                            Offset(box.center.x + x, box.center.y + y)
                         }
                         for (i in corners.indices) drawLine(Color.White, corners[i], corners[(i + 1) % 4], 1.dp.toPx())
                     }
                 }
-                if ((tool == EditTool.Draw || tool == EditTool.Erase) && !comparing) {
+                if ((mode == EditTool.Draw || mode == EditTool.Erase) && !comparing) {
                     val side = min(state.bounds.width, state.bounds.height)
                     BrushOverlay(
-                        brushPreview, finger, (if (tool == EditTool.Draw) brushSize else eraserSize) * side,
-                        if (tool == EditTool.Draw) Color(brushColor).copy(alpha = brushOpacity) else null,
+                        brushPreview, finger, (if (mode == EditTool.Draw) brushSize else eraserSize) * side,
+                        if (mode == EditTool.Draw) Color(brushColor).copy(alpha = brushOpacity) else null,
                     )
                 }
-                val note = if (tool == EditTool.Layers && !comparing) recipe.layers.firstOrNull { it.id == selected }?.note else null
-                if (note != null && state.viewW > 0f) {
-                    val (center, half) = boxOf(recipe, note)
+                val box = if ((mode == EditTool.Layers || mode == EditTool.Text) && !comparing) selectedBox(recipe) else null
+                if (box != null && state.viewW > 0f) {
                     val radius = with(LocalDensity.current) { 14.dp.toPx() }
-                    Knob(knobAt(center, half, note.rotation, false), radius, R.drawable.ic_ws_resize)
-                    Knob(knobAt(center, half, note.rotation, true), radius, R.drawable.ic_ws_rotate)
+                    Knob(knobAt(box, false), radius, R.drawable.ic_ws_resize)
+                    if (selected != PHOTO_LAYER) Knob(knobAt(box, true), radius, R.drawable.ic_ws_rotate)
+                }
+                if (state.moved) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { state.resetView() },
+                        label = { Text("${(state.zoom * 100).roundToInt()}%  Fit") },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                        colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
+                    )
                 }
             }
         }
 
         // ---- the options of the chosen tool ----
-        key(tool) {
+        key(mode) {
             val panelScroll = rememberScrollState()
             var panelTop by remember { mutableFloatStateOf(0f) } // where the panel is in the window
             var panelSize by remember { mutableFloatStateOf(0f) }
@@ -859,9 +1056,8 @@ private fun EditorBody(
                             val id = latest.layers.nextId()
                             latestOnRecipe(latest.copy(layers = latest.layers + Layer(id)))
                             selected = id
-                            if (tool == EditTool.Layers) tool = EditTool.Draw
+                            if (mode == EditTool.Layers) tool = EditTool.Draw
                         },
-                        onAddText = { adding = true },
                         onReword = {
                             selected = it
                             rewording = it
@@ -873,7 +1069,7 @@ private fun EditorBody(
                         viewport = { panelTop to panelSize },
                     )
                 }
-                when (tool) {
+                when (mode) {
                     EditTool.Crop -> {
                         Text(
                             "${state.outputWidth()} × ${state.outputHeight()} px",
@@ -922,15 +1118,29 @@ private fun EditorBody(
                         }
                     }
                     EditTool.Adjust -> {
-                        val names = recipe.look.filters.joinToString(" → ") { it.label }.ifEmpty { "None" }
+                        // The photo's colors, or those of the selected image.
+                        val picture = chosen?.picture
+                        val look = picture?.look ?: recipe.look
+                        fun setLook(next: Look) {
+                            if (picture != null) {
+                                updatePicture(selected) { it.copy(look = next) }
+                            } else {
+                                latestOnRecipe(
+                                    latest.copy(
+                                        brightness = next.brightness,
+                                        contrast = next.contrast,
+                                        saturation = next.saturation,
+                                        filter = next.filter,
+                                    ),
+                                )
+                            }
+                        }
+                        val names = look.filters.joinToString(" → ") { it.label }.ifEmpty { "None" }
                         TextButton(onClick = { pickingFilter = true }) { Text("Filters: $names") }
-                        SliderField("Brightness", recipe.brightness, -1f..1f, { latestOnRecipe(latest.copy(brightness = it)) })
-                        SliderField("Contrast", recipe.contrast, 0.5f..1.5f, { latestOnRecipe(latest.copy(contrast = it)) })
-                        SliderField("Saturation", recipe.saturation, 0f..2f, { latestOnRecipe(latest.copy(saturation = it)) })
-                        TextButton(
-                            onClick = { latestOnRecipe(latest.copy(brightness = 0f, contrast = 1f, saturation = 1f, filter = "")) },
-                            enabled = recipe.hasAdjustments,
-                        ) { Text("Reset colors") }
+                        SliderField("Brightness", look.brightness, -1f..1f, { setLook(look.copy(brightness = it)) })
+                        SliderField("Contrast", look.contrast, 0.5f..1.5f, { setLook(look.copy(contrast = it)) })
+                        SliderField("Saturation", look.saturation, 0f..2f, { setLook(look.copy(saturation = it)) })
+                        TextButton(onClick = { setLook(Look()) }, enabled = !look.isPlain) { Text("Reset colors") }
                     }
                     EditTool.Draw -> {
                         ColorButton("Color", brushColor) { brushColor = it; brushPreview.changed() }
@@ -956,13 +1166,12 @@ private fun EditorBody(
                         )
                         layerList()
                     }
-                    EditTool.Layers -> {
-                        layerList()
-                        val layer = recipe.layers.firstOrNull { it.id == selected }
-                        val note = layer?.note
+                    EditTool.Layers -> layerList()
+                    EditTool.Text -> {
+                        val note = chosen?.note
                         if (note != null) {
-                            fun change(edit: (TextNote) -> TextNote) = updateNote(layer.id, edit)
-                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            fun change(edit: (TextNote) -> TextNote) = updateNote(selected, edit)
+                            TextButton(onClick = { rewording = selected }) { Text("Edit the words") }
                             SliderField("Size", note.size, TEXT_SHARE, { value -> change { it.copy(size = value) } })
                             SliderField("Rotation", note.rotation, -180f..180f, { value -> change { it.copy(rotation = value) } }, shownAs = 1f)
                             TextFaceFields(note.face) { value -> change { it.copy(face = value) } }
@@ -971,15 +1180,34 @@ private fun EditorBody(
                 }
             }
         }
-        ToolBar(
-            EditTool.entries.map { entry ->
-                Tool(entry.label, entry.icon, selected = tool == entry) {
-                    currentStroke = emptyList()
-                    tool = entry
-                }
-            },
-            onBack = null,
-        )
+        fun use(next: EditTool) {
+            currentStroke = emptyList()
+            tool = next
+        }
+        if (mode == EditTool.Layers) {
+            ToolBar(
+                listOf(
+                    Tool("Layers", R.drawable.ic_ws_layers, selected = true) {},
+                    Tool("Edit", CoreR.drawable.ic_s_edit) {
+                        val tools = toolsFor(chosen)
+                        use(if (chosen?.picture != null) EditTool.Adjust else tools.first())
+                    },
+                    Tool("Add text", R.drawable.ic_ws_text) { adding = true },
+                    Tool("Add overlay", R.drawable.ic_ws_overlay) { addingPicture = true },
+                    Tool("Canvas", R.drawable.ic_ws_canvas) { askCanvas = true },
+                ),
+                onBack = null,
+            )
+        } else {
+            ToolBar(
+                toolsFor(chosen).map { entry ->
+                    Tool(entry.label, entry.icon, selected = mode == entry) {
+                        if (entry == EditTool.Crop && chosen?.picture != null) croppingPicture = selected else use(entry)
+                    }
+                },
+                onBack = { use(EditTool.Layers) },
+            )
+        }
     }
 
     if (adding) {
@@ -988,11 +1216,9 @@ private fun EditorBody(
             initial = "",
             onConfirm = { text ->
                 adding = false
-                val b = state.bounds
-                // The middle of what is on screen, kept inside the photo.
-                val centerX = ((state.viewW / 2f - b.left) / b.width.coerceAtLeast(1f)).coerceIn(0.1f, 0.9f)
-                val centerY = ((state.viewH / 2f - b.top) / b.height.coerceAtLeast(1f)).coerceIn(0.1f, 0.9f)
-                val (x, y) = mapToSource(centerX, centerY, latest.turns, latest.flip)
+                // The middle of what gets exported.
+                val region = latest.canvasRegion(state.imgW.toFloat(), state.imgH.toFloat())
+                val (x, y) = mapToSource(region.left + region.width / 2f, region.top + region.height / 2f, latest.turns, latest.flip)
                 val id = latest.layers.nextId()
                 latestOnRecipe(latest.copy(layers = latest.layers + Layer(id, note = TextNote(text, x, y, 0.07f))))
                 selected = id
@@ -1013,23 +1239,93 @@ private fun EditorBody(
         )
     }
     if (pickingFilter) {
-        val sample = remember(shown) {
-            val scale = min(1f, 720f / max(shown.width, shown.height))
-            Bitmap.createScaledBitmap(
-                shown,
-                (shown.width * scale).roundToInt().coerceAtLeast(1),
-                (shown.height * scale).roundToInt().coerceAtLeast(1),
-                true,
-            ).asImageBitmap()
+        val picture = chosen?.picture
+        val source = if (picture != null) pictures[pictureKey(picture)] else shown
+        val sample = remember(source) {
+            source?.let {
+                val scale = min(1f, 720f / max(it.width, it.height))
+                Bitmap.createScaledBitmap(
+                    it,
+                    (it.width * scale).roundToInt().coerceAtLeast(1),
+                    (it.height * scale).roundToInt().coerceAtLeast(1),
+                    true,
+                ).asImageBitmap()
+            }
         }
         FilterDialog(
             sample,
-            recipe.look,
-            onApply = {
+            picture?.look ?: recipe.look,
+            onApply = { look ->
                 pickingFilter = false
-                latestOnRecipe(latest.copy(filter = it.filter))
+                if (picture != null) {
+                    updatePicture(selected) { it.copy(look = it.look.copy(filter = look.filter)) }
+                } else {
+                    latestOnRecipe(latest.copy(filter = look.filter))
+                }
             },
             onDismiss = { pickingFilter = false },
+        )
+    }
+    if (addingPicture) {
+        PhotoPickerDialog(
+            title = "Add overlay",
+            onPick = { file ->
+                addingPicture = false
+                scope.launch {
+                    if (withContext(Dispatchers.IO) { isAnimated(file) }) framing = file else addPicture(file, -1)
+                }
+            },
+            onDismiss = { addingPicture = false },
+        )
+    }
+    framing?.let { file ->
+        FramePickerDialog(
+            file,
+            onPick = { frame ->
+                framing = null
+                addPicture(file, frame)
+            },
+            onDismiss = { framing = null },
+        )
+    }
+    croppingPicture?.let { id ->
+        val picture = recipe.layers.firstOrNull { it.id == id }?.picture
+        val bitmap = picture?.let { pictures[pictureKey(it)] }
+        if (picture != null && bitmap != null) {
+            PictureCropDialog(
+                bitmap,
+                picture.crop,
+                onApply = { crop ->
+                    croppingPicture = null
+                    updatePicture(id) { it.cropped(crop) }
+                },
+                onDismiss = { croppingPicture = null },
+            )
+        }
+    }
+    if (askCanvas) {
+        val region = recipe.canvasRegion(state.imgW.toFloat(), state.imgH.toFloat())
+        CanvasDialog(
+            current = FrameSize(
+                (region.width * state.imgW).roundToInt().coerceIn(PHOTO_SIDES.first, PHOTO_SIDES.last),
+                (region.height * state.imgH).roundToInt().coerceIn(PHOTO_SIDES.first, PHOTO_SIDES.last),
+            ),
+            custom = recipe.hasCanvas,
+            onDismiss = { askCanvas = false },
+            onApply = { size ->
+                askCanvas = false
+                state.resetView()
+                latestOnRecipe(
+                    if (size == null) {
+                        latest.copy(canvasWidth = 0, canvasHeight = 0, photoScale = 1f, photoX = 0f, photoY = 0f)
+                    } else {
+                        latest.copy(canvasWidth = size.width, canvasHeight = size.height)
+                    },
+                )
+            },
+            sides = PHOTO_SIDES,
+            presets = PHOTO_CANVAS_PRESETS,
+            follow = "Follow the crop instead",
         )
     }
     if (askHowToSave) {
@@ -1140,7 +1436,7 @@ private fun WordsDialog(title: String, initial: String, onConfirm: (String) -> U
 }
 
 /**
- * The layers, the top one first, over the photo at the bottom. The buttons that add one stay above them all. Drag a
+ * The layers, the top one first, over the photo at the bottom. The button that adds a drawing stays above them all. Drag a
  * row by its handle to move it up or down: it stays under the finger, and near the top or bottom of the panel
  * ([viewport]: its top in the window and its height) the list scrolls along. Tap the words of a text to change them.
  */
@@ -1150,7 +1446,6 @@ private fun LayerRows(
     selected: Long,
     onSelect: (Long) -> Unit,
     onAddDrawing: () -> Unit,
-    onAddText: () -> Unit,
     onReword: (Long) -> Unit,
     onMove: (Long, Int) -> Unit,
     onDelete: (Long) -> Unit,
@@ -1199,7 +1494,6 @@ private fun LayerRows(
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = onAddDrawing) { Text("+ Add layer") }
-            TextButton(onClick = onAddText) { Text("+ Add text") }
         }
         layers.asReversed().forEach { layer ->
             key(layer.id) {
@@ -1222,11 +1516,18 @@ private fun LayerRows(
                         .padding(start = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(painterResource(if (layer.isText) R.drawable.ic_ws_text else R.drawable.ic_ws_brush), contentDescription = null)
+                    val kind = when {
+                        layer.note != null -> R.drawable.ic_ws_text
+                        layer.picture != null -> R.drawable.ic_ws_overlay
+                        else -> R.drawable.ic_ws_brush
+                    }
+                    Icon(painterResource(kind), contentDescription = null)
                     Box(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         val note = layer.note
                         Text(
-                            note?.text?.replace('\n', ' ') ?: "Drawing ${layer.id}",
+                            note?.text?.replace('\n', ' ')
+                                ?: layer.picture?.let { File(it.path).name }
+                                ?: "Drawing ${layer.id}",
                             if (note != null) Modifier.clickable { onReword(layer.id) } else Modifier,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1268,8 +1569,15 @@ private fun LayerRows(
                 }
             }
         }
+        val base = RoundedCornerShape(8.dp)
         Row(
-            Modifier.fillMaxWidth().height(48.dp).padding(start = 12.dp),
+            Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(base)
+                .border(2.dp, if (selected == PHOTO_LAYER) MaterialTheme.colorScheme.primary else Color.Transparent, base)
+                .clickable { onSelect(PHOTO_LAYER) }
+                .padding(start = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(painterResource(R.drawable.ic_ws_photo), contentDescription = null)

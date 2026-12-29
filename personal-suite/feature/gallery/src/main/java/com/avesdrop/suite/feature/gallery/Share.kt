@@ -1,5 +1,19 @@
 package com.avesdrop.suite.feature.gallery
 
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.zIndex
+import com.avesdrop.suite.core.design.FullScreenDialog
+import com.avesdrop.suite.core.design.edgeScroll
+import com.avesdrop.suite.core.R as CoreR
+import kotlin.math.abs
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -37,48 +51,125 @@ internal fun shareFiles(context: Context, items: List<MediaItem>) {
     context.startActivity(Intent.createChooser(send, null))
 }
 
-private fun <T> moved(list: List<T>, from: Int, to: Int): List<T> {
-    if (from !in list.indices || to !in list.indices) return list
-    val copy = list.toMutableList()
-    val item = copy.removeAt(from)
-    copy.add(to, item)
-    return copy
-}
-
-/** Shows the photos about to be shared with Up and Down buttons, so the order they are sent in can be adjusted. */
+/**
+ * The photos about to be shared, on a screen of their own. They are sent from the top down; drag one by its handle
+ * to move it. It stays under the finger, and near the top or bottom the list scrolls along.
+ */
 @Composable
 internal fun ShareOrderDialog(items: List<MediaItem>, onDismiss: () -> Unit, onShare: (List<MediaItem>) -> Unit) {
     var order by remember { mutableStateOf(items) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Share ${order.size} photos") },
-        text = {
-            Column {
-                Text(
-                    "They are sent in this order. Move a photo with the arrows.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    itemsIndexed(order, key = { _, item -> item.path }) { index, item ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("${index + 1}", Modifier.width(28.dp), style = MaterialTheme.typography.bodySmall)
-                            Thumbnail(item, Modifier.size(48.dp))
-                            Text(
-                                item.name,
-                                Modifier.weight(1f).padding(horizontal = 8.dp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            TextButton(onClick = { order = moved(order, index, index - 1) }, enabled = index > 0) { Text("↑") }
-                            TextButton(onClick = { order = moved(order, index, index + 1) }, enabled = index < order.lastIndex) { Text("↓") }
-                        }
+    val list = rememberLazyListState()
+    val density = LocalDensity.current
+    var held by remember { mutableStateOf<String?>(null) } // the path of the row being dragged
+    var shift by remember { mutableFloatStateOf(0f) } // how far it is from its place
+    var fingerY by remember { mutableFloatStateOf(0f) } // in the window
+    var listTop by remember { mutableFloatStateOf(0f) }
+    var listSize by remember { mutableFloatStateOf(0f) }
+
+    /** Takes the held row [by] pixels further, changing places with its neighbour once it is more than half way. */
+    fun carry(by: Float) {
+        val path = held ?: return
+        val from = order.indexOfFirst { it.path == path }
+        if (from < 0) return
+        var next = shift + by
+        val to = if (next < 0) from - 1 else from + 1
+        if (to in order.indices) {
+            val rows = list.layoutInfo.visibleItemsInfo
+            val size = (rows.firstOrNull { it.key == order[to].path } ?: rows.firstOrNull { it.key == path })?.size ?: 0
+            if (size > 0 && abs(next) > size / 2f) {
+                // The list holds on to its first visible row, which would make it jump when that one changes places.
+                if (from == list.firstVisibleItemIndex || to == list.firstVisibleItemIndex) {
+                    list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+                }
+                order = order.toMutableList().also { it.add(to, it.removeAt(from)) }
+                next += if (to < from) size.toFloat() else -size.toFloat()
+            }
+        } else {
+            val slack = with(density) { 24.dp.toPx() } // at either end there is nowhere further to go
+            next = next.coerceIn(-slack, slack)
+        }
+        shift = next
+    }
+
+    LaunchedEffect(held) {
+        if (held == null) return@LaunchedEffect
+        val zone = with(density) { 72.dp.toPx() }
+        val fastest = with(density) { 9.dp.toPx() }
+        while (true) {
+            withFrameNanos { }
+            val speed = edgeScroll(fingerY - listTop, listSize, zone, fastest)
+            if (speed != 0f) carry(list.scrollBy(speed))
+        }
+    }
+
+    FullScreenDialog(
+        title = "Share ${order.size} photos",
+        onDismiss = onDismiss,
+        actions = { TextButton(onClick = { onShare(order) }) { Text("Share") } },
+    ) {
+        Text(
+            "They are sent in this order. Drag a handle to move a photo.",
+            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        LazyColumn(
+            state = list,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .onGloballyPositioned {
+                    listTop = it.positionInWindow().y
+                    listSize = it.size.height.toFloat()
+                },
+        ) {
+            itemsIndexed(order, key = { _, item -> item.path }) { index, item ->
+                val lifted = held == item.path
+                var handleY by remember { mutableFloatStateOf(0f) }
+                Surface(
+                    modifier = Modifier
+                        .zIndex(if (lifted) 1f else 0f)
+                        .graphicsLayer { translationY = if (lifted) shift else 0f },
+                    color = if (lifted) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.background,
+                    shadowElevation = if (lifted) 8.dp else 0.dp,
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = 16.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("${index + 1}", Modifier.width(32.dp), style = MaterialTheme.typography.bodySmall)
+                        Thumbnail(item, Modifier.size(56.dp))
+                        Text(
+                            item.name,
+                            Modifier.weight(1f).padding(horizontal = 12.dp),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Box(
+                            Modifier
+                                .size(56.dp)
+                                .onGloballyPositioned { handleY = it.positionInWindow().y }
+                                .pointerInput(item.path) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = { point ->
+                                            shift = 0f
+                                            fingerY = handleY + point.y
+                                            held = item.path
+                                        },
+                                        onDragEnd = { held = null },
+                                        onDragCancel = { held = null },
+                                    ) { change, amount ->
+                                        change.consume()
+                                        fingerY += amount
+                                        carry(amount)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(painterResource(CoreR.drawable.ic_s_drag), contentDescription = "Move") }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = { onShare(order) }) { Text("Share") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+    }
 }

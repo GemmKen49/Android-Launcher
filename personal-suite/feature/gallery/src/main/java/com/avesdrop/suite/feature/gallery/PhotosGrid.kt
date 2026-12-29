@@ -1,5 +1,10 @@
 package com.avesdrop.suite.feature.gallery
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,13 +26,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items as rowItems
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -61,6 +64,7 @@ private fun dayTitle(ms: Long, today: LocalDate, formatter: DateTimeFormatter): 
  * Selection: long-press picks a photo, taps then toggle photos while [selection] (paths) is not empty, and a day
  * heading shows Select day / Deselect day ([onSelectDay] gets that day's photos). Without callbacks it is a plain grid.
  */
+@OptIn(ExperimentalFoundationApi::class) // stickyHeader
 @Composable
 internal fun PhotosGrid(
     items: List<MediaItem>,
@@ -89,12 +93,14 @@ internal fun PhotosGrid(
         state = rememberKeptGridState(scrollKey),
         columns = GridCells.Fixed(columns.coerceAtLeast(1)),
         modifier = modifier,
-        contentPadding = PaddingValues(gap),
+        // Nothing above: a heading pinned to the top must leave no strip for photos to show through.
+        contentPadding = PaddingValues(start = gap, end = gap, bottom = gap),
         horizontalArrangement = Arrangement.spacedBy(gap),
         verticalArrangement = Arrangement.spacedBy(gap),
     ) {
         groups.forEach { (title, entries) ->
-            item(key = "header:$title", span = { GridItemSpan(maxLineSpan) }) {
+            // Stays at the top until the next day's heading pushes it away.
+            stickyHeader(key = "header:$title") {
                 DayHeader(title, selection.isNotEmpty(), entries.all { it.value.path in selection }) {
                     onSelectDay(entries.map { it.value })
                 }
@@ -108,13 +114,37 @@ internal fun PhotosGrid(
 
 @Composable
 private fun DayHeader(title: String, selecting: Boolean, daySelected: Boolean, onToggleDay: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).heightIn(min = 48.dp).padding(start = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
             modifier = Modifier.weight(1f).padding(vertical = 12.dp),
         )
-        if (selecting) TextButton(onClick = onToggleDay) { Text(if (daySelected) "Deselect day" else "Select day") }
+        if (selecting) {
+            Box(
+                Modifier.size(48.dp).clip(CircleShape).toggleable(daySelected, role = Role.Checkbox) { onToggleDay() }
+                    .semantics { contentDescription = if (daySelected) "Deselect day" else "Select day" },
+                contentAlignment = Alignment.Center,
+            ) { SelectCircle(daySelected, edge = MaterialTheme.colorScheme.outline, empty = Color.Transparent) }
+        }
+    }
+}
+
+/** The round tick of a selection: on each photo, and on a day's heading. */
+@Composable
+private fun SelectCircle(selected: Boolean, edge: Color, empty: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(if (selected) MaterialTheme.colorScheme.primary else empty)
+            .border(2.dp, if (selected) Color.White else edge, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) Text("✓", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -141,18 +171,12 @@ private fun PhotoCell(
         Thumbnail(item, Modifier.fillMaxSize(), sizePx = sizePx)
         if (selected) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
         if (selecting) {
-            Box(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.25f))
-                    .border(2.dp, Color.White, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (selected) Text("✓", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall)
-            }
+            SelectCircle(
+                selected,
+                edge = Color.White,
+                empty = Color.Black.copy(alpha = 0.25f),
+                modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+            )
         }
     }
 }
@@ -189,6 +213,7 @@ private fun justify(
     return rows
 }
 
+@OptIn(ExperimentalFoundationApi::class) // stickyHeader
 @Composable
 private fun DynamicPhotosList(
     groups: Map<String, List<IndexedValue<MediaItem>>>,
@@ -211,11 +236,11 @@ private fun DynamicPhotosList(
         LazyColumn(
             state = rememberKeptListState(scrollKey?.let { "$it:dynamic" }),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(gapDp.dp),
+            contentPadding = PaddingValues(start = gapDp.dp, end = gapDp.dp, bottom = gapDp.dp),
             verticalArrangement = Arrangement.spacedBy(gapDp.dp),
         ) {
             days.forEach { (title, rows) ->
-                item(key = "header:$title") {
+                stickyHeader(key = "header:$title") {
                     val dayItems = groups[title].orEmpty()
                     DayHeader(title, selection.isNotEmpty(), dayItems.all { it.value.path in selection }) {
                         onSelectDay(dayItems.map { it.value })
