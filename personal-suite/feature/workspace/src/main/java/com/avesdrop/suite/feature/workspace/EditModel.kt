@@ -365,6 +365,7 @@ private fun drawPicture(canvas: Canvas, picture: Picture, bitmap: Bitmap?, erase
         canvas.drawBitmap(bitmap, source, RectF(-0.5f, -half, 0.5f, half), paint)
     }
     val paint = linePaint()
+    canvas.clipRect(-0.5f, -half, 0.5f, half) // drawing on an image stops at its edges
     for (stroke in erased) {
         val local = picture.local(stroke)
         drawStroke(canvas, local, local.points.map { PointF(it.first, it.second) }, local.width, paint)
@@ -410,7 +411,7 @@ internal fun drawLayers(
     }
 }
 
-/** Takes what was erased from the photo out of it. The canvas must be a sheet that can be see-through. */
+/** Puts what was drawn on the photo itself on it and takes what was erased out. The canvas must be a sheet that can be see-through. */
 internal fun erasePhoto(canvas: Canvas, recipe: EditRecipe, toPx: (Float, Float) -> PointF, unit: Float) {
     drawStrokes(canvas, recipe.erased, recipe, toPx, unit)
 }

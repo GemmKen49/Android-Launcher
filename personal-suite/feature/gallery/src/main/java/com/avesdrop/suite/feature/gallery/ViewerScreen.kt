@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.gallery
 
+import com.avesdrop.suite.core.design.checkerboard
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import android.content.Context
@@ -427,7 +428,8 @@ private fun ZoomableImage(
                         scaleY = scale
                         translationX = offsetX
                         translationY = offsetY
-                    },
+                    }
+                    .checkerboard(it, fitted = true),
             )
         }
     }

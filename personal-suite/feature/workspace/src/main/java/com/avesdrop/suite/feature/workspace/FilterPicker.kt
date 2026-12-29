@@ -1,5 +1,11 @@
 package com.avesdrop.suite.feature.workspace
 
+import com.avesdrop.suite.core.design.checkerboard
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlin.math.min
+import kotlin.math.roundToInt
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +37,22 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import com.avesdrop.suite.core.design.FullScreenDialog
 
+private const val SAMPLE_SIDE = 720
+
+/** The [crop] part of [source], mirrored and turned as it is shown, small enough to draw many times over. */
+internal fun filterSample(source: Bitmap, crop: CropFractions, turns: Int = 0, mirror: Boolean = false): ImageBitmap {
+    val x = (crop.left * source.width).roundToInt().coerceIn(0, source.width - 1)
+    val y = (crop.top * source.height).roundToInt().coerceIn(0, source.height - 1)
+    val width = ((crop.right - crop.left) * source.width).roundToInt().coerceIn(1, source.width - x)
+    val height = ((crop.bottom - crop.top) * source.height).roundToInt().coerceIn(1, source.height - y)
+    val scale = min(1f, SAMPLE_SIDE.toFloat() / maxOf(width, height))
+    val matrix = Matrix().apply {
+        postScale(if (mirror) -scale else scale, scale)
+        postRotate(90f * turns)
+    }
+    return Bitmap.createBitmap(source, x, y, width, height, matrix, true).asImageBitmap()
+}
+
 /**
  * Every filter shown on [sample]. Tapping one puts it on top of those already chosen, and tapping it again takes it
  * off; the large picture shows the result. Nothing changes until Apply.
@@ -46,7 +68,12 @@ internal fun FilterDialog(sample: ImageBitmap?, look: Look, onApply: (Look) -> U
         Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 if (sample != null) {
-                    Image(sample, contentDescription = null, colorFilter = colorFilterFor(chosen), modifier = Modifier.fillMaxSize())
+                    Image(
+                        sample,
+                        contentDescription = null,
+                        colorFilter = colorFilterFor(chosen),
+                        modifier = Modifier.fillMaxSize().checkerboard(sample, fitted = true),
+                    )
                 }
             }
             val order = chosen.filters
@@ -84,7 +111,7 @@ internal fun FilterDialog(sample: ImageBitmap?, look: Look, onApply: (Look) -> U
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     colorFilter = colorFilterFor(preview),
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier.fillMaxSize().checkerboard(sample),
                                 )
                             }
                         }

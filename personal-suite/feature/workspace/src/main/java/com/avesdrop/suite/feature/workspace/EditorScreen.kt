@@ -626,7 +626,7 @@ private fun EditorBody(
         latestOnRecipe(latest.copy(layers = latest.layers.updated(id) { it.copy(picture = it.picture?.let(change)) }))
     }
 
-    /** A stroke of the eraser as [layer] keeps it: the holes of a text or an image are relative to it. */
+    /** A stroke of the brush or eraser as [layer] keeps it: on a text or an image it is relative to it. */
     fun erasedFrom(r: EditRecipe, layer: Layer, stroke: InkStroke): Layer {
         val note = layer.note
         val picture = layer.picture
@@ -661,14 +661,13 @@ private fun EditorBody(
         }
         val color = (brushColor and 0xFFFFFF) or ((brushOpacity * 255).roundToInt().coerceIn(1, 255) shl 24)
         val stroke = InkStroke(color, brushSize, points)
-        val drawing = r.layers.firstOrNull { it.id == selected && it.isDrawing }
-        return if (drawing != null) {
-            Pair(r.copy(layers = r.layers.updated(drawing.id) { it.copy(strokes = it.strokes + stroke) }), drawing.id)
+        // The lines go on what is selected: the photo, or the layer, which they then move and turn with.
+        val result = if (selected == PHOTO_LAYER) {
+            r.copy(erased = r.erased + stroke)
         } else {
-            // On the photo or an image, the lines go on a new drawing just above it.
-            val id = r.layers.nextId()
-            Pair(r.copy(layers = r.layers.inserted(Layer(id, listOf(stroke)), selected)), id)
+            r.copy(layers = r.layers.updated(selected) { erasedFrom(r, it, stroke) })
         }
+        return Pair(result, selected)
     }
 
     /** Puts an image in the middle of what gets exported, half as wide as that or as high, whichever is less. */
@@ -980,8 +979,8 @@ private fun EditorBody(
                         val clipped = native.save()
                         native.clipRect(kept.left, kept.top, kept.right, kept.bottom)
                         native.drawBitmap(shown, null, area, paint)
-                        native.restoreToCount(clipped)
                         erasePhoto(native, drawn, toPx, unit)
+                        native.restoreToCount(clipped)
                         native.restoreToCount(saved)
                         drawLayers(native, drawn, toPx, unit, all) { pictures[pictureKey(it)] }
                     }
@@ -1052,12 +1051,6 @@ private fun EditorBody(
                         layers = recipe.layers,
                         selected = selected,
                         onSelect = { selected = it },
-                        onAddDrawing = {
-                            val id = latest.layers.nextId()
-                            latestOnRecipe(latest.copy(layers = latest.layers + Layer(id)))
-                            selected = id
-                            if (mode == EditTool.Layers) tool = EditTool.Draw
-                        },
                         onReword = {
                             selected = it
                             rewording = it
@@ -1192,6 +1185,14 @@ private fun EditorBody(
                         val tools = toolsFor(chosen)
                         use(if (chosen?.picture != null) EditTool.Adjust else tools.first())
                     },
+                    Tool("Draw", R.drawable.ic_ws_brush) {
+                        // A new drawing on top, unless the one there is still empty.
+                        val top = latest.layers.lastOrNull()
+                        val id = if (top != null && top.isDrawing && top.strokes.isEmpty()) top.id else latest.layers.nextId()
+                        if (id != top?.id) latestOnRecipe(latest.copy(layers = latest.layers + Layer(id)))
+                        selected = id
+                        use(EditTool.Draw)
+                    },
                     Tool("Add text", R.drawable.ic_ws_text) { adding = true },
                     Tool("Add overlay", R.drawable.ic_ws_overlay) { addingPicture = true },
                     Tool("Canvas", R.drawable.ic_ws_canvas) { askCanvas = true },
@@ -1241,17 +1242,9 @@ private fun EditorBody(
     if (pickingFilter) {
         val picture = chosen?.picture
         val source = if (picture != null) pictures[pictureKey(picture)] else shown
-        val sample = remember(source) {
-            source?.let {
-                val scale = min(1f, 720f / max(it.width, it.height))
-                Bitmap.createScaledBitmap(
-                    it,
-                    (it.width * scale).roundToInt().coerceAtLeast(1),
-                    (it.height * scale).roundToInt().coerceAtLeast(1),
-                    true,
-                ).asImageBitmap()
-            }
-        }
+        // The filters are tried on the part that is kept.
+        val part = picture?.crop ?: recipe.crop
+        val sample = remember(source, part) { source?.let { filterSample(it, part) } }
         FilterDialog(
             sample,
             picture?.look ?: recipe.look,
@@ -1445,7 +1438,6 @@ private fun LayerRows(
     layers: List<Layer>,
     selected: Long,
     onSelect: (Long) -> Unit,
-    onAddDrawing: () -> Unit,
     onReword: (Long) -> Unit,
     onMove: (Long, Int) -> Unit,
     onDelete: (Long) -> Unit,
@@ -1492,9 +1484,6 @@ private fun LayerRows(
     }
 
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onAddDrawing) { Text("+ Add layer") }
-        }
         layers.asReversed().forEach { layer ->
             key(layer.id) {
                 val lifted = held == layer.id

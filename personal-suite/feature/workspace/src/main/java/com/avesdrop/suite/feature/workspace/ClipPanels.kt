@@ -1,5 +1,7 @@
 package com.avesdrop.suite.feature.workspace
 
+import com.avesdrop.suite.core.design.checkerboard
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.positionChange
@@ -45,6 +47,10 @@ private fun PanelHeader(title: String, onCancel: () -> Unit, onAll: () -> Unit, 
 internal fun AdjustPanel(clip: Clip, look: Look, onChange: (Look) -> Unit, onCancel: () -> Unit, onAll: () -> Unit, onDone: () -> Unit) {
     val sample = rememberPicture(clip.path, if (clip.kind == ClipKind.Image) 0L else clip.startMs, 720)
     var picking by remember { mutableStateOf(false) }
+    // The filters are tried on what the clip shows, not on the whole file.
+    val shownPart = remember(sample, clip.crop, clip.turns, clip.mirror) {
+        sample?.let { filterSample(it.asAndroidBitmap(), clip.crop, clip.turns, clip.mirror) }
+    }
     Column(Modifier.fillMaxWidth()) {
         PanelHeader("Adjust", onCancel, onAll, onDone)
         Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
@@ -59,7 +65,7 @@ internal fun AdjustPanel(clip: Clip, look: Look, onChange: (Look) -> Unit, onCan
     }
     if (picking) {
         FilterDialog(
-            sample,
+            shownPart,
             look,
             onApply = {
                 picking = false
@@ -93,7 +99,12 @@ internal fun CropDialog(clip: Clip, timeMs: Long, onDismiss: () -> Unit, onApply
                 val tall = w / h < constraints.maxWidth.toFloat() / constraints.maxHeight
                 Box(Modifier.aspectRatio(w / h, matchHeightConstraintsFirst = tall)) {
                     Shaped(picture.width.toFloat(), picture.height.toFloat(), whole, Modifier.fillMaxSize()) {
-                        Image(picture, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+                        Image(
+                            picture,
+                            contentDescription = null,
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier.fillMaxSize().checkerboard(picture),
+                        )
                     }
                     CropFrame(crop, ratio?.let { it / (w / h) }, { crop = it }, Modifier.matchParentSize())
                 }

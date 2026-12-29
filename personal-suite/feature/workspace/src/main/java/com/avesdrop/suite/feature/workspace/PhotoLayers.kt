@@ -89,7 +89,7 @@ internal data class Picture(
 
 /**
  * One row above the photo: a drawing, a text when [note] is set, or an image when [picture] is. The [strokes] of a
- * text or an image are what was erased from it.
+ * text or an image are what was drawn on it and erased from it.
  */
 internal data class Layer(
     val id: Long,
@@ -104,12 +104,6 @@ internal data class Layer(
 internal const val PHOTO_LAYER = 0L
 
 internal enum class EraseMode(val label: String) { Layer("This layer"), All("All") }
-
-/** The list with [layer] put just above the layer [under], or at the bottom when that is the photo. */
-internal fun List<Layer>.inserted(layer: Layer, under: Long): List<Layer> {
-    val at = if (under == PHOTO_LAYER) 0 else indexOfFirst { it.id == under }.let { if (it < 0) size else it + 1 }
-    return toMutableList().also { it.add(at, layer) }
-}
 
 internal fun List<Layer>.nextId(): Long = (maxOfOrNull { it.id } ?: 0L) + 1
 

@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.workspace
 
+import kotlin.math.max
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -166,6 +167,40 @@ internal fun saveEdit(
     }
 }
 
+private const val STILL_SIDE = 480
+
+/** A small picture of a photo project as it would be saved (cropped, turned, drawn on) into [file]. Blocking. */
+internal fun savePhotoStill(recipe: EditRecipe, file: File): Boolean = runCatching {
+    val source = File(recipe.path)
+    // The full size, upright; only the header of the file is needed for it.
+    var fullWidth = 0
+    var fullHeight = 0
+    ImageDecoder.decodeBitmap(ImageDecoder.createSource(source)) { decoder, info, _ ->
+        fullWidth = info.size.width
+        fullHeight = info.size.height
+        decoder.setTargetSize(1, 1)
+    }.recycle()
+    val small = if (recipe.hasCanvas) {
+        val factor = min(1f, STILL_SIDE.toFloat() / max(recipe.canvasWidth, recipe.canvasHeight))
+        recipe.copy(
+            canvasWidth = (recipe.canvasWidth * factor).roundToInt().coerceAtLeast(1),
+            canvasHeight = (recipe.canvasHeight * factor).roundToInt().coerceAtLeast(1),
+        )
+    } else {
+        recipe
+    }
+    val piece = decodeCropped(source, toSourceSpace(recipe.crop, recipe.turns, recipe.flip), STILL_SIDE)
+    val picture = annotate(orient(adjustColors(piece, recipe), recipe.turns, recipe.flip), small, fullWidth, fullHeight) { layer, width ->
+        decodePicture(layer, width.coerceIn(64, STILL_SIDE))
+    }
+    file.parentFile?.mkdirs()
+    val part = File(file.path + ".tmp")
+    // PNG whatever the name says: it keeps what is see-through.
+    part.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    if (!part.renameTo(file)) part.copyTo(file, overwrite = true)
+    part.delete()
+}.isSuccess
+
 private fun onChecks(picture: Bitmap): Bitmap {
     val out = Bitmap.createBitmap(picture.width, picture.height, Bitmap.Config.ARGB_8888)
     Canvas(out).apply {
@@ -248,8 +283,17 @@ private fun annotate(
         canvas.drawBitmap(bitmap, null, RectF(from.x, from.y, to.x, to.y), Paint(Paint.FILTER_BITMAP_FLAG))
     }
     val unit = min(displayWidth, displayHeight) * scale
-    if (recipe.erased.isNotEmpty() || recipe.hasCanvas) target.setHasAlpha(true) // or a PNG would lose what is see-through
-    if (recipe.erased.isNotEmpty()) erasePhoto(canvas, recipe, toPx, unit)
+    // Or a PNG would lose what is see-through.
+    if (recipe.erased.any { it.erase } || recipe.hasCanvas) target.setHasAlpha(true)
+    if (recipe.erased.isNotEmpty()) {
+        // What was drawn on the photo stops at its edges, also when the canvas is larger.
+        val saved = canvas.save()
+        val from = toPx(recipe.crop.left, recipe.crop.top)
+        val to = toPx(recipe.crop.right, recipe.crop.bottom)
+        canvas.clipRect(from.x, from.y, to.x, to.y)
+        erasePhoto(canvas, recipe, toPx, unit)
+        canvas.restoreToCount(saved)
+    }
     val loaded = HashMap<Picture, Bitmap?>()
     drawLayers(canvas, recipe, toPx, unit, RectF(0f, 0f, target.width.toFloat(), target.height.toFloat())) { picture ->
         loaded.getOrPut(picture) {
@@ -267,16 +311,19 @@ private fun webpFormat(): Bitmap.CompressFormat =
     if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP
 
 /** Decodes the image upright (EXIF rotation applied, like the viewer) and cuts out [crop]. Retries smaller if memory runs out. */
-private fun decodeCropped(file: File, crop: CropFractions): Bitmap {
+private fun decodeCropped(file: File, crop: CropFractions, wanted: Int = 0): Bitmap {
     var failure: Throwable? = null
     for (scale in floatArrayOf(1f, 0.5f, 0.25f)) {
         try {
             val full = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                if (scale < 1f) {
+                // With [wanted] set, only so large that the part cut out is about that long.
+                val part = max((crop.right - crop.left) * info.size.width, (crop.bottom - crop.top) * info.size.height)
+                val factor = if (wanted > 0) min(scale, wanted / part.coerceAtLeast(1f)) else scale
+                if (factor < 1f) {
                     decoder.setTargetSize(
-                        (info.size.width * scale).roundToInt().coerceAtLeast(1),
-                        (info.size.height * scale).roundToInt().coerceAtLeast(1),
+                        (info.size.width * factor).roundToInt().coerceAtLeast(1),
+                        (info.size.height * factor).roundToInt().coerceAtLeast(1),
                     )
                 }
             }

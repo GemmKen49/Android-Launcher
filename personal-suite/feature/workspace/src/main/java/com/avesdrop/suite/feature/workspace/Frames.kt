@@ -2,6 +2,7 @@
 
 package com.avesdrop.suite.feature.workspace
 
+import com.avesdrop.suite.core.design.checkerboard
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
@@ -63,9 +64,9 @@ internal fun decodeFrame(path: String, timeMs: Long, side: Int = FRAME_SIDE * 2,
     }
 }.getOrNull()
 
-/** The picture of [path] at [timeMs] (a photo ignores the time), filling its box; gray until it is ready. */
+/** The picture of [path] at [timeMs] (a photo ignores the time), filling its box or [whole] in it; gray until it is ready. */
 @Composable
-internal fun Frame(path: String, timeMs: Long, modifier: Modifier = Modifier) {
+internal fun Frame(path: String, timeMs: Long, modifier: Modifier = Modifier, whole: Boolean = false) {
     // Rounded so that neighbouring places on the timeline share one decoded picture.
     val at = timeMs / 500 * 500
     val key = "$path@$at"
@@ -73,6 +74,13 @@ internal fun Frame(path: String, timeMs: Long, modifier: Modifier = Modifier) {
         value = frames.get(key) ?: withContext(decoding) { decodeFrame(path, at)?.asImageBitmap() }?.also { frames.put(key, it) }
     }
     Box(modifier.background(Color.DarkGray)) {
-        bitmap?.let { Image(it, contentDescription = null, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop) }
+        bitmap?.let {
+            Image(
+                it,
+                contentDescription = null,
+                modifier = Modifier.matchParentSize().checkerboard(it, fitted = whole),
+                contentScale = if (whole) ContentScale.Fit else ContentScale.Crop,
+            )
+        }
     }
 }

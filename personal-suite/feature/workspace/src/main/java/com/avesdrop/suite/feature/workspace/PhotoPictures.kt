@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.workspace
 
+import com.avesdrop.suite.core.design.checkerboard
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -48,7 +49,12 @@ internal fun FramePickerDialog(path: String, onPick: (Int) -> Unit, onDismiss: (
             if (shown == null) {
                 CircularProgressIndicator()
             } else {
-                Image(shown, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                Image(
+                    shown,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize().checkerboard(shown, fitted = true),
+                    contentScale = ContentScale.Fit,
+                )
             }
         }
         val last = (moving?.count ?: 1) - 1
@@ -82,7 +88,12 @@ internal fun PictureCropDialog(bitmap: Bitmap, current: CropFractions, onApply: 
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(32.dp), contentAlignment = Alignment.Center) {
             val tall = ratio < constraints.maxWidth.toFloat() / constraints.maxHeight
             Box(Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = tall)) {
-                Image(image, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+                Image(
+                    image,
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.fillMaxSize().checkerboard(image),
+                )
                 CropFrame(crop, shape?.let { it / ratio }, { crop = it }, Modifier.matchParentSize())
             }
         }

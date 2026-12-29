@@ -1,5 +1,9 @@
 package com.avesdrop.suite.feature.workspace
 
+import android.graphics.ImageDecoder
+import com.avesdrop.suite.core.design.checkerboard
+import com.avesdrop.suite.core.media.decodeSmall
+import com.avesdrop.suite.core.media.mayBeSeeThrough
 import android.content.ContentUris
 import android.content.Context
 import android.media.MediaMetadataRetriever
@@ -153,12 +157,22 @@ private fun Thumb(uri: Uri, width: Int, height: Int, modifier: Modifier) {
     val bitmap by produceState<ImageBitmap?>(thumbs.get(key), key) {
         if (value == null) {
             value = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.loadThumbnail(uri, Size(width, height), null).asImageBitmap() }.getOrNull()
+                runCatching {
+                    val resolver = context.contentResolver
+                    val exact = if (mayBeSeeThrough(resolver.getType(uri))) {
+                        decodeSmall(ImageDecoder.createSource(resolver, uri), minOf(width, height))
+                    } else {
+                        null
+                    }
+                    (exact ?: resolver.loadThumbnail(uri, Size(width, height), null)).asImageBitmap()
+                }.getOrNull()
             }?.also { thumbs.put(key, it) }
         }
     }
     Box(modifier.background(Color.DarkGray)) {
-        bitmap?.let { Image(it, contentDescription = null, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop) }
+        bitmap?.let {
+            Image(it, contentDescription = null, modifier = Modifier.matchParentSize().checkerboard(it), contentScale = ContentScale.Crop)
+        }
     }
 }
 

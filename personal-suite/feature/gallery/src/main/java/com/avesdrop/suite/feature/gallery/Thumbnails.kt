@@ -1,5 +1,9 @@
 package com.avesdrop.suite.feature.gallery
 
+import android.graphics.ImageDecoder
+import com.avesdrop.suite.core.design.checkerboard
+import com.avesdrop.suite.core.media.decodeSmall
+import com.avesdrop.suite.core.media.mayBeSeeThrough
 import com.avesdrop.suite.core.media.animationKind
 import android.util.LruCache
 import android.util.Size
@@ -70,7 +74,8 @@ internal fun Thumbnail(item: MediaItem, modifier: Modifier = Modifier, sizePx: I
         // item.size changes when the file was rewritten (a saved crop), which reloads the thumbnail.
         if (item.id >= 0 && ThumbCache.cache.get(cacheKey) == null) {
             value = withContext(Dispatchers.IO) {
-                runCatching {
+                val exact = if (mayBeSeeThrough(item.mime)) decodeSmall(ImageDecoder.createSource(File(item.path)), sizePx) else null
+                exact?.asImageBitmap() ?: runCatching {
                     context.contentResolver.loadThumbnail(item.uri, Size(sizePx, sizePx), null).asImageBitmap()
                 }.getOrNull()
             }?.also { ThumbCache.cache.put(cacheKey, it) }
@@ -82,7 +87,7 @@ internal fun Thumbnail(item: MediaItem, modifier: Modifier = Modifier, sizePx: I
                 bitmap = it,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().checkerboard(it),
             )
         }
         val kind = rememberAnimationKind(item)

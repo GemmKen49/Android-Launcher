@@ -26,12 +26,20 @@ import kotlinx.coroutines.withContext
 import com.avesdrop.suite.core.R as CoreR
 
 /** What a project's card shows, worked out from its saved text. */
-private class ProjectCard(val project: SavedProject, val cover: Pair<String, Long>?, val detail: String)
+private class ProjectCard(
+    val project: SavedProject,
+    val cover: Pair<String, Long>?,
+    val detail: String,
+    val whole: Boolean = false, // a photo is shown with nothing cut off
+)
 
 private fun cardFor(project: SavedProject, still: File): ProjectCard {
     if (project.kind == ProjectKind.Photo) {
-        val path = runCatching { decodeRecipe(project.data).path }.getOrNull()
-        return ProjectCard(project, path?.let { it to 0L }, "Photo")
+        val recipe = runCatching { decodeRecipe(project.data) }.getOrNull()
+        val drawn = recipe != null &&
+            (still.isFile && still.lastModified() >= project.updatedAt || savePhotoStill(recipe, still))
+        val cover = if (drawn) still.path to still.lastModified() else recipe?.let { it.path to 0L }
+        return ProjectCard(project, cover, "Photo", whole = true)
     }
     val media = decodeProject(project.data)
     val kind = if (media.clips.isAudioOnly) "Audio" else "Video"
@@ -172,7 +180,7 @@ private fun ProjectTile(card: ProjectCard, onOpen: () -> Unit, onRename: () -> U
         ) {
             val cover = card.cover
             if (cover != null) {
-                Frame(cover.first, cover.second, Modifier.matchParentSize())
+                Frame(cover.first, cover.second, Modifier.matchParentSize(), whole = card.whole)
             } else {
                 Icon(painterResource(R.drawable.ic_ws_music), contentDescription = null)
             }
