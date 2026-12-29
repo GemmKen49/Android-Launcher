@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.PointF
+import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
