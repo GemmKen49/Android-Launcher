@@ -72,10 +72,10 @@ internal fun pictureSize(clip: Clip): FrameSize? = runCatching {
 
 /** The size of the finished picture: the chosen shape, or else that of the first video or picture. */
 internal fun outputSize(clips: List<Clip>, ratio: String, resolution: Int): FrameSize? {
-    if (clips.none { it.kind != ClipKind.Audio }) return null
+    if (clips.none { !it.isSound }) return null
     val parts = ratio.split(':').mapNotNull { it.toIntOrNull() }
     if (parts.size == 2) return frameSize(parts[0], parts[1], resolution)
-    val first = clips.filter { it.kind == ClipKind.Video || it.kind == ClipKind.Image }
+    val first = clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Image) && !it.isDrawing }
         .minWithOrNull(compareBy<Clip>({ it.row }, { it.atMs }))
         ?: return frameSize(16, 9, resolution) // nothing but words
     val source = pictureSize(first) ?: return null
@@ -116,11 +116,11 @@ internal data class SoundPart(
 )
 
 private fun Heard.part() = SoundPart(
-    layer.path, layer.startMs, layer.startMs + lengthMs, layer.atMs, lengthMs,
-    volume = layer.volume, fadeInMs = layer.fadeInMs, fadeOutMs = layer.fadeOutMs,
+    clip.path, clip.startMs, clip.startMs + (lengthMs * clip.speed).toLong(), clip.atMs, lengthMs,
+    speed = clip.speed, volume = clip.volume, fadeInMs = clip.fadeInMs, fadeOutMs = clip.fadeOutMs,
 )
 
-private fun Clip.sound() = SoundPart(path, startMs, endMs, atMs, timelineMs, speed = speed, volume = volume)
+private fun Clip.videoSound() = SoundPart(path, startMs, endMs, atMs, timelineMs, speed = speed, volume = volume)
 
 /** The parts, which don't overlap, one after another with silence between. */
 private fun soundSequence(parts: List<SoundPart>): EditedMediaItemSequence {
@@ -189,46 +189,42 @@ private fun mainItem(clip: Clip, size: FrameSize?, muted: Boolean): EditedMediaI
 /**
  * The export as Media3 takes it. When the bottom row is plain video and pictures from start to end it goes through as
  * it is, and only the rows above and the fades are drawn over it. Otherwise everything is drawn onto [black], a black
- * picture of the output's size. [size] is null for a timeline of nothing but sound.
+ * picture of the output's size. [size] is null when only the sound is wanted.
  *
  * [withSound] holds the ids of the video clips that have any sound.
  */
 internal fun buildComposition(
     clips: List<Clip>,
-    layers: List<AudioLayer>,
     size: FrameSize?,
     muted: Boolean = false,
     withSound: Set<Long> = emptySet(),
     black: File? = null,
 ): Composition {
     val total = clips.totalMs()
-    val plain = size != null && clips.hasPlainBase { it.kind == ClipKind.Image && isAnimated(it.path) }
-    val items = if (size == null) {
-        clips.map { mainItem(it, null, muted = false) }
-    } else if (plain) {
-        clips.filter { it.row == 0 }.sortedBy { it.atMs }.map { mainItem(it, size, muted) }
-    } else {
-        val base = Clip(0L, requireNotNull(black).path, "", total, 0L, total, kind = ClipKind.Image)
-        listOf(mainItem(base, size, muted = false))
+    val seen = clips.filter { !it.isSound }
+    val plain = size != null && seen.hasPlainBase { it.kind == ClipKind.Image && isAnimated(it.path) }
+    val sequences = mutableListOf<EditedMediaItemSequence>()
+    if (size != null) {
+        val items = if (plain) {
+            seen.filter { it.row == 0 }.sortedBy { it.atMs }.map { mainItem(it, size, muted) }
+        } else {
+            val base = Clip(0L, requireNotNull(black).path, "", total, 0L, total, kind = ClipKind.Image)
+            listOf(mainItem(base, size, muted = false))
+        }
+        sequences += EditedMediaItemSequence.Builder(items).experimentalSetForceAudioTrack(true).build()
     }
-    val main = EditedMediaItemSequence.Builder(items)
-    if (size != null) main.experimentalSetForceAudioTrack(true)
-    val sequences = mutableListOf(main.build())
-    Lane.entries.forEach { lane ->
-        val heard = layers.heard(lane, total)
-        if (heard.isNotEmpty()) sequences += soundSequence(heard.map { it.part() })
-    }
-    if (size != null && !muted) {
-        // The sound of the videos that are drawn: clips of one row never overlap, so each row is one sequence.
-        clips.filter { it.id in withSound && it.volume > 0f && !(plain && it.row == 0) }
+    // Clips of one row never overlap, so each row of sounds, and of videos, is one sequence; all are heard together.
+    clips.heard().groupBy { it.clip.row }.forEach { (_, row) -> sequences += soundSequence(row.map { it.part() }) }
+    if (!muted) {
+        seen.filter { it.id in withSound && it.volume > 0f && !(plain && it.row == 0) }
             .groupBy { it.row }
-            .forEach { (_, row) -> sequences += soundSequence(row.map { it.sound() }) }
+            .forEach { (_, row) -> sequences += soundSequence(row.map { it.videoSound() }) }
     }
     val composition = Composition.Builder(sequences)
     if (size != null) {
         val fromRow = if (plain) 1 else 0
-        if (!plain || clips.any { it.row >= fromRow } || clips.fadings().isNotEmpty()) {
-            val overlay: List<TextureOverlay> = listOf(SceneOnTop(clips, size, fromRow))
+        if (!plain || seen.any { it.row >= fromRow } || seen.fadings().isNotEmpty()) {
+            val overlay: List<TextureOverlay> = listOf(SceneOnTop(seen, size, fromRow))
             composition.setEffects(Effects(emptyList(), listOf<Effect>(OverlayEffect(overlay))))
         }
     }

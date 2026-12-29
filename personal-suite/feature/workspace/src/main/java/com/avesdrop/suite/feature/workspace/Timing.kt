@@ -20,16 +20,6 @@ internal fun Clip.trimmed(atStart: Boolean, deltaMs: Long): Clip {
     }
 }
 
-/** The sound with one end dragged; dragging the start keeps the rest of it where it is. */
-internal fun AudioLayer.trimmed(atStart: Boolean, deltaMs: Long): AudioLayer =
-    if (atStart) {
-        val earliest = maxOf(0L, startMs - atMs)
-        val start = (startMs + deltaMs).coerceIn(earliest, maxOf(earliest, endMs - MIN_CLIP_MS))
-        copy(startMs = start, atMs = atMs + start - startMs)
-    } else {
-        copy(endMs = (endMs + deltaMs).coerceIn(minOf(sourceDurationMs, startMs + MIN_CLIP_MS), sourceDurationMs))
-    }
-
 internal const val TRANSITION_NONE = 0
 internal const val TRANSITION_BLACK = 1
 internal const val TRANSITION_WHITE = 2

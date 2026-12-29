@@ -54,6 +54,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -73,8 +74,8 @@ import kotlin.math.roundToInt
 private const val DRIFT_MS = 300L
 
 /**
- * The players of the preview, one for each row that has videos, each holding that row's videos as one list so that one
- * follows the other smoothly. The editor's own clock leads; [sync] keeps the players with it.
+ * The players of the preview, one for each row that has videos or sounds, each holding that row's clips as one list so
+ * that one follows the other smoothly. The editor's own clock leads; [sync] keeps the players with it.
  */
 internal class RowPlayers(private val context: Context) {
     private class Row(val player: ExoPlayer) {
@@ -83,16 +84,26 @@ internal class RowPlayers(private val context: Context) {
 
     private val rows = mutableMapOf<Int, Row>()
 
+    // Rows of sounds count separately from rows of what is seen, so they are kept under numbers of their own.
+    private fun keyOf(clip: Clip) = if (clip.isSound) -(clip.row + 1) else clip.row
+
     fun player(row: Int): ExoPlayer? = rows[row]?.player
 
     private fun content(clips: List<Clip>) = clips.map { listOf(it.path, it.startMs, it.endMs) }
 
     fun load(clips: List<Clip>) {
-        val wanted = clips.filter { it.kind == ClipKind.Video }.groupBy { it.row }
+        val wanted = clips.filter { it.kind == ClipKind.Video || it.isSound }.groupBy { keyOf(it) }
         rows.keys.toList().filter { it !in wanted }.forEach { rows.remove(it)?.player?.release() }
         wanted.forEach { (index, list) ->
             val sorted = list.sortedBy { it.atMs }
-            val row = rows.getOrPut(index) { Row(ExoPlayer.Builder(context).build()) }
+            val row = rows.getOrPut(index) {
+                val player = ExoPlayer.Builder(context).build()
+                if (index < 0) {
+                    player.trackSelectionParameters =
+                        player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
+                }
+                Row(player)
+            }
             val changed = content(row.clips) != content(sorted)
             row.clips = sorted
             if (changed) {
@@ -102,6 +113,7 @@ internal class RowPlayers(private val context: Context) {
         }
     }
 
+    /** [muted] silences the videos; sounds of their own are still heard. */
     fun sync(timeMs: Long, playing: Boolean, muted: Boolean) {
         rows.values.forEach { row ->
             val player = row.player
@@ -116,8 +128,13 @@ internal class RowPlayers(private val context: Context) {
             val clip = row.clips[index]
             val offset = ((timeMs - clip.atMs) * clip.speed).toLong()
             if (player.playbackParameters.speed != clip.speed) player.playbackParameters = PlaybackParameters(clip.speed)
+            val volume = if (clip.isSound) {
+                clip.volume * fadeGain(timeMs - clip.atMs, clip.timelineMs, clip.fadeInMs, clip.fadeOutMs)
+            } else {
+                if (muted) 0f else clip.volume
+            }
             // The preview can't go above 100%; the export can.
-            player.volume = if (muted) 0f else min(1f, clip.volume)
+            player.volume = volume.coerceIn(0f, 1f)
             val current = player.currentMediaItemIndex
             if (current != index) {
                 // Just before a cut the player may already be on the next one.
@@ -132,14 +149,14 @@ internal class RowPlayers(private val context: Context) {
         }
     }
 
-    /** True while a video that should be on screen is still loading, so the clock waits for it. */
+    /** True while a clip that should be seen or heard is still loading, so the clock waits for it. */
     fun isLoading(timeMs: Long): Boolean = rows.values.any { row ->
         row.player.playbackState == Player.STATE_BUFFERING && row.clips.any { it.isShownAt(timeMs) }
     }
 
     /** Shows the moment [sourceMs] of [clip]'s file, as far as the loaded part reaches. */
     fun show(clip: Clip, sourceMs: Long) {
-        val row = rows[clip.row] ?: return
+        val row = rows[keyOf(clip)] ?: return
         val index = row.clips.indexOfFirst { it.id == clip.id }
         if (index < 0) return
         val loaded = row.clips[index]
@@ -402,7 +419,7 @@ private fun ClipItem(
     var madeAt = clip.scale
     when {
         clip.kind == ClipKind.Text -> {
-            val content = Clip(0L, "", "", 0L, 0L, 0L, kind = ClipKind.Text, scale = clip.scale, text = clip.text, textColor = clip.textColor, textLook = clip.textLook)
+            val content = Clip(0L, "", "", 0L, 0L, 0L, kind = ClipKind.Text, scale = clip.scale, text = clip.text, face = clip.face)
             val text by produceState<Pair<Bitmap, Float>?>(null, content, frameW) {
                 value = withContext(Dispatchers.IO) { renderText(content, frameW.roundToInt())?.let { it to content.scale } }
             }

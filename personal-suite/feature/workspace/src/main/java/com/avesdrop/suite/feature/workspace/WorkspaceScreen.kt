@@ -137,6 +137,7 @@ internal fun WorkspaceScreen(
                                 still = store.stillFile(saved.id),
                                 newFrameFile = store::newFrameFile,
                                 newReverseFile = store::newReverseFile,
+                                newDrawingFile = store::newDrawingFile,
                                 onSave = { store.save(saved.id, it) },
                                 onExported = {
                                     store.save(saved.id, it)
@@ -159,11 +160,10 @@ internal fun WorkspaceScreen(
     picking?.let { kind ->
         MediaPickerDialog(
             kind = kind,
-            lane = null,
             onKind = { picking = it },
             onPick = { picked ->
                 picking = null
-                val (new, _) = Project().adding(picked, 0L)
+                val new = Project().adding(picked, 0L)
                 create { store.create(projectName(), ProjectKind.Media, new.encode()) }
             },
             onDismiss = { picking = null },

@@ -911,22 +911,10 @@ private fun EditorBody(
                         val note = layer?.note
                         if (note != null) {
                             fun change(edit: (TextNote) -> TextNote) = updateNote(layer.id, edit)
-                            fun face(edit: (TextFace) -> TextFace) = change { it.copy(face = edit(it.face)) }
                             HorizontalDivider(Modifier.padding(vertical = 8.dp))
                             SliderField("Size", note.size, TEXT_SHARE, { value -> change { it.copy(size = value) } })
                             SliderField("Rotation", note.rotation, -180f..180f, { value -> change { it.copy(rotation = value) } }, shownAs = 1f)
-                            ColorButton("Text color", note.face.color) { color -> face { it.copy(color = color) } }
-                            SwitchRow("Outline", note.face.outline) { on -> face { it.copy(outline = on) } }
-                            if (note.face.outline) {
-                                ColorButton("Outline color", note.face.outlineColor) { color -> face { it.copy(outlineColor = color) } }
-                                SliderField("Thickness", note.face.outlineWidth, 0.01f..0.4f, { value -> face { it.copy(outlineWidth = value) } })
-                            }
-                            SwitchRow("Text box", note.face.box) { on -> face { it.copy(box = on) } }
-                            if (note.face.box) {
-                                ColorButton("Box color", note.face.boxColor) { color -> face { it.copy(boxColor = color) } }
-                                SliderField("Box size", note.face.boxPad, 0f..1.5f, { value -> face { it.copy(boxPad = value) } })
-                                SliderField("Box opacity", note.face.boxAlpha, 0f..1f, { value -> face { it.copy(boxAlpha = value) } })
-                            }
+                            TextFaceFields(note.face) { value -> change { it.copy(face = value) } }
                         }
                     }
                 }
@@ -1082,7 +1070,7 @@ private fun DrawScope.checkerboard(area: Rect) {
 
 /** The brush as big as it draws at the moment. */
 @Composable
-private fun BrushDot(diameter: Float, color: Color, filled: Boolean) {
+internal fun BrushDot(diameter: Float, color: Color, filled: Boolean) {
     val size = with(LocalDensity.current) { diameter.coerceAtLeast(2f).toDp() }
     Box(Modifier.fillMaxWidth().height(min(size.value + 16f, 120f).coerceAtLeast(40f).dp).clipToBounds(), Alignment.Center) {
         val dot = Modifier.requiredSize(size)
@@ -1091,7 +1079,7 @@ private fun BrushDot(diameter: Float, color: Color, filled: Boolean) {
 }
 
 @Composable
-private fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         Switch(checked = on, onCheckedChange = onChange)

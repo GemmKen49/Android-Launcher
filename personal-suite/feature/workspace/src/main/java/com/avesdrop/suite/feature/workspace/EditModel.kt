@@ -47,7 +47,7 @@ private fun floats(vararg values: Float): JSONArray {
     return array
 }
 
-private fun strokesJson(strokes: List<InkStroke>): JSONArray {
+internal fun strokesJson(strokes: List<InkStroke>): JSONArray {
     val array = JSONArray()
     for (stroke in strokes) {
         val flat = JSONArray()
@@ -60,42 +60,45 @@ private fun strokesJson(strokes: List<InkStroke>): JSONArray {
     return array
 }
 
-private fun strokesOf(array: JSONArray?): List<InkStroke> = List(array?.length() ?: 0) { i ->
+internal fun strokesOf(array: JSONArray?): List<InkStroke> = List(array?.length() ?: 0) { i ->
     val s = requireNotNull(array).getJSONObject(i)
     val flat = s.getJSONArray("p")
     val points = List(flat.length() / 2) { k -> Pair(flat.getDouble(2 * k).toFloat(), flat.getDouble(2 * k + 1).toFloat()) }
     InkStroke(s.getInt("c"), s.getDouble("w").toFloat(), points, s.optBoolean("e"))
 }
 
-private fun noteJson(note: TextNote): JSONObject {
-    val face = note.face
-    return JSONObject()
-        .put("t", note.text).put("x", note.x.toDouble()).put("y", note.y.toDouble()).put("s", note.size.toDouble())
-        .put("r", note.rotation.toDouble()).put("c", face.color)
-        .put("o", face.outline).put("oc", face.outlineColor).put("ow", face.outlineWidth.toDouble())
-        .put("b", face.box).put("bc", face.boxColor).put("bp", face.boxPad.toDouble()).put("ba", face.boxAlpha.toDouble())
-}
+internal fun faceJson(face: TextFace): JSONObject = JSONObject()
+    .put("c", face.color)
+    .put("o", face.outline).put("oc", face.outlineColor).put("ow", face.outlineWidth.toDouble())
+    .put("b", face.box).put("bc", face.boxColor).put("bp", face.boxPad.toDouble()).put("ba", face.boxAlpha.toDouble())
 
-private fun noteOf(o: JSONObject): TextNote {
+internal fun faceOf(o: JSONObject): TextFace {
     val d = TextFace()
-    return TextNote(
-        text = o.getString("t"),
-        x = o.getDouble("x").toFloat(),
-        y = o.getDouble("y").toFloat(),
-        size = o.getDouble("s").toFloat(),
-        rotation = o.optDouble("r", 0.0).toFloat(),
-        face = TextFace(
-            color = o.getInt("c"),
-            outline = o.optBoolean("o", d.outline),
-            outlineColor = o.optInt("oc", d.outlineColor),
-            outlineWidth = o.optDouble("ow", d.outlineWidth.toDouble()).toFloat(),
-            box = o.optBoolean("b", d.box),
-            boxColor = o.optInt("bc", d.boxColor),
-            boxPad = o.optDouble("bp", d.boxPad.toDouble()).toFloat(),
-            boxAlpha = o.optDouble("ba", d.boxAlpha.toDouble()).toFloat(),
-        ),
+    return TextFace(
+        color = o.optInt("c", d.color),
+        outline = o.optBoolean("o", d.outline),
+        outlineColor = o.optInt("oc", d.outlineColor),
+        outlineWidth = o.optDouble("ow", d.outlineWidth.toDouble()).toFloat(),
+        box = o.optBoolean("b", d.box),
+        boxColor = o.optInt("bc", d.boxColor),
+        boxPad = o.optDouble("bp", d.boxPad.toDouble()).toFloat(),
+        boxAlpha = o.optDouble("ba", d.boxAlpha.toDouble()).toFloat(),
     )
 }
+
+// A photo's text keeps its lettering beside the rest, in one object.
+private fun noteJson(note: TextNote): JSONObject = faceJson(note.face)
+    .put("t", note.text).put("x", note.x.toDouble()).put("y", note.y.toDouble()).put("s", note.size.toDouble())
+    .put("r", note.rotation.toDouble())
+
+private fun noteOf(o: JSONObject): TextNote = TextNote(
+    text = o.getString("t"),
+    x = o.getDouble("x").toFloat(),
+    y = o.getDouble("y").toFloat(),
+    size = o.getDouble("s").toFloat(),
+    rotation = o.optDouble("r", 0.0).toFloat(),
+    face = faceOf(o),
+)
 
 internal fun EditRecipe.toJson(): String {
     val layerArray = JSONArray()
@@ -216,14 +219,14 @@ private fun textPaint() = Paint(Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG 
     textAlign = Paint.Align.CENTER
 }
 
-private fun linePaint() = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+internal fun linePaint() = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
     strokeCap = Paint.Cap.ROUND
     strokeJoin = Paint.Join.ROUND
 }
 
 /** Draws one path, or takes it out of what is already there. */
-private fun drawStroke(canvas: Canvas, stroke: InkStroke, points: List<PointF>, width: Float, paint: Paint) {
+internal fun drawStroke(canvas: Canvas, stroke: InkStroke, points: List<PointF>, width: Float, paint: Paint) {
     if (points.isEmpty()) return
     paint.xfermode = if (stroke.erase) PorterDuffXfermode(PorterDuff.Mode.DST_OUT) else null
     paint.color = if (stroke.erase) 0xFF000000.toInt() else stroke.color

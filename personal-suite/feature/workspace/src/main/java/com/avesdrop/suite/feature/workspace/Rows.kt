@@ -8,27 +8,24 @@ import kotlin.math.sin
 
 // Where things are on the timeline and in the frame. Nothing here touches Android, so it can be tested on its own.
 
-internal fun Clip.overlaps(other: Clip): Boolean = atMs < other.endAtMs && other.atMs < endAtMs
+// Sounds and what is seen are two stacks of rows that have nothing to do with each other.
+internal fun Clip.overlaps(other: Clip): Boolean = isSound == other.isSound && atMs < other.endAtMs && other.atMs < endAtMs
 
-internal fun List<Clip>.rowCount(): Int = (maxOfOrNull { it.row } ?: -1) + 1
+internal fun List<Clip>.rowCount(sound: Boolean = false): Int = (filter { it.isSound == sound }.maxOfOrNull { it.row } ?: -1) + 1
 
 /** What is on screen at [timeMs], the lowest row first. */
 internal fun List<Clip>.shownAt(timeMs: Long): List<Clip> = filter { it.kind != ClipKind.Audio && it.isShownAt(timeMs) }.sortedBy { it.row }
 
 /** The clip in the same row that starts where [clip] ends. */
 internal fun List<Clip>.following(clip: Clip): Clip? =
-    firstOrNull { it.id != clip.id && it.row == clip.row && abs(it.atMs - clip.endAtMs) <= 1 }
+    firstOrNull { it.id != clip.id && it.isSound == clip.isSound && it.row == clip.row && abs(it.atMs - clip.endAtMs) <= 1 }
 
 /**
- * Puts everything where it belongs after a change. Sound alone follows on without gaps. Otherwise each clip drops to the
- * lowest row in which it covers nothing it was above, so rows without a clash merge and no row stays empty.
- * [order] places some clips between rows for this once, which is how one is moved above or below another.
+ * Puts everything where it belongs after a change: each clip drops to the lowest row of its stack in which it covers
+ * nothing it was above, so rows without a clash merge and no row stays empty. [order] places some clips between rows for
+ * this once, which is how one is moved above or below another.
  */
 internal fun List<Clip>.settled(order: Map<Long, Float> = emptyMap()): List<Clip> {
-    if (isAudioOnly) {
-        var at = 0L
-        return map { clip -> clip.copy(atMs = at, row = 0).also { at += clip.timelineMs } }
-    }
     val placed = ArrayList<Clip>(size)
     sortedWith(compareBy<Clip> { order[it.id] ?: it.row.toFloat() }.thenBy { it.atMs }).forEach { clip ->
         val row = (placed.filter { it.overlaps(clip) }.maxOfOrNull { it.row } ?: -1) + 1
@@ -38,29 +35,37 @@ internal fun List<Clip>.settled(order: Map<Long, Float> = emptyMap()): List<Clip
     return map { it.copy(row = rows.getValue(it.id)) }
 }
 
-/** These clips one after another at the end of the bottom row of [existing]. */
+/**
+ * Whether changes to this clip move what comes later, so that no hole is left and nothing is run into. What is seen
+ * does; a sound only does when there is nothing to see, as otherwise it belongs to its moment of the picture.
+ */
+private fun List<Clip>.ripples(clip: Clip): Boolean = !clip.isSound || all { it.isSound }
+
+/** These clips one after another at the end of the bottom row of their stack in [existing]. */
 internal fun List<Clip>.appendedTo(existing: List<Clip>): List<Clip> {
-    var at = existing.filter { it.row == 0 }.maxOfOrNull { it.endAtMs } ?: 0L
+    val sound = firstOrNull()?.isSound ?: return this
+    var at = existing.filter { it.isSound == sound && it.row == 0 }.maxOfOrNull { it.endAtMs } ?: 0L
     return map { clip -> clip.copy(atMs = at, row = 0).also { at += clip.timelineMs } }
 }
 
 /** A row above everything that is shown between [atMs] and [atMs] + [lengthMs]. */
-internal fun List<Clip>.rowAbove(atMs: Long, lengthMs: Long): Int =
-    (filter { it.atMs < atMs + lengthMs && atMs < it.endAtMs }.maxOfOrNull { it.row } ?: -1) + 1
+internal fun List<Clip>.rowAbove(atMs: Long, lengthMs: Long, sound: Boolean = false): Int =
+    (filter { it.isSound == sound && it.atMs < atMs + lengthMs && atMs < it.endAtMs }.maxOfOrNull { it.row } ?: -1) + 1
 
-/** Moves what comes later up into [fromMs]..[untilMs], unless something is still shown there. */
-internal fun List<Clip>.closedGap(fromMs: Long, untilMs: Long): List<Clip> {
-    if (untilMs <= fromMs || any { it.atMs < untilMs && it.endAtMs > fromMs }) return this
-    return map { if (it.atMs >= untilMs) it.copy(atMs = it.atMs - (untilMs - fromMs)) else it }
+/** Moves what comes later in one stack up into [fromMs]..[untilMs], unless something of it is still there. */
+internal fun List<Clip>.closedGap(fromMs: Long, untilMs: Long, sound: Boolean = false): List<Clip> {
+    if (untilMs <= fromMs || any { it.isSound == sound && it.atMs < untilMs && it.endAtMs > fromMs }) return this
+    return map { if (it.isSound == sound && it.atMs >= untilMs) it.copy(atMs = it.atMs - (untilMs - fromMs)) else it }
 }
 
 /**
  * Puts [new] in the place of the clip with its id, after its length or start changed. When it grows into the next clip of
- * its row, what comes later makes room; when it shrinks and leaves nothing on screen, what comes later closes up.
+ * its row, what comes later makes room; when it shrinks and leaves nothing there, what comes later closes up.
  */
 internal fun List<Clip>.resized(new: Clip): List<Clip> {
     val old = firstOrNull { it.id == new.id } ?: return this
-    val others = filter { it.id != new.id }
+    if (!ripples(old)) return map { if (it.id == old.id) new.copy(atMs = new.atMs.coerceAtLeast(0L), row = old.row) else it }
+    val others = filter { it.id != new.id && it.isSound == old.isSound }
     // Its start can't move back past the clip before it, or past the beginning.
     val floor = others.filter { it.row == old.row && it.endAtMs <= old.atMs }.maxOfOrNull { it.endAtMs } ?: 0L
     val placed = new.copy(atMs = if (new.atMs < old.atMs) maxOf(new.atMs, floor) else new.atMs, row = old.row)
@@ -69,17 +74,18 @@ internal fun List<Clip>.resized(new: Clip): List<Clip> {
     var result = map {
         when {
             it.id == placed.id -> placed
-            push > 0 && it.atMs >= old.endAtMs -> it.copy(atMs = it.atMs + push)
+            push > 0 && it.isSound == old.isSound && it.atMs >= old.endAtMs -> it.copy(atMs = it.atMs + push)
             else -> it
         }
     }
-    result = result.closedGap(placed.endAtMs, old.endAtMs)
-    return result.closedGap(old.atMs, placed.atMs)
+    result = result.closedGap(placed.endAtMs, old.endAtMs, old.isSound)
+    return result.closedGap(old.atMs, placed.atMs, old.isSound)
 }
 
 internal fun List<Clip>.removed(id: Long): List<Clip> {
     val old = firstOrNull { it.id == id } ?: return this
-    return filter { it.id != id }.closedGap(old.atMs, old.endAtMs)
+    val left = filter { it.id != id }
+    return if (ripples(old)) left.closedGap(old.atMs, old.endAtMs, old.isSound) else left
 }
 
 /** This clip from [offsetMs] of the timeline into it onwards. */
@@ -89,6 +95,7 @@ internal fun Clip.after(offsetMs: Long): Clip {
         atMs = atMs + offsetMs, keys = green,
         keyFromMs = (keyFromMs - offsetMs).coerceAtLeast(0L),
         keyToMs = if (keyToMs > offsetMs) keyToMs - offsetMs else 0L,
+        fadeInMs = 0L,
     )
     return if (isStill) {
         moved.copy(startMs = 0L, endMs = endMs - startMs - offsetMs)
@@ -99,7 +106,7 @@ internal fun Clip.after(offsetMs: Long): Clip {
 
 /** This clip up to [offsetMs] of the timeline into it. */
 internal fun Clip.before(offsetMs: Long): Clip =
-    if (isStill) copy(startMs = 0L, endMs = offsetMs) else copy(endMs = startMs + (offsetMs * speed).toLong())
+    if (isStill) copy(startMs = 0L, endMs = offsetMs) else copy(endMs = startMs + (offsetMs * speed).toLong(), fadeOutMs = 0L)
 
 /** Whether [timeMs] is far enough inside this clip to cut there. */
 internal fun Clip.canCutAt(timeMs: Long): Boolean = timeMs - atMs >= MIN_CLIP_MS && endAtMs - timeMs >= MIN_CLIP_MS
@@ -116,8 +123,13 @@ internal fun List<Clip>.splitAt(id: Long, timeMs: Long, newId: Long): List<Clip>
 
 /** Puts [clip] in at its place; when its row is taken there, everything from that moment on makes room. */
 internal fun List<Clip>.inserting(clip: Clip): List<Clip> {
-    val taken = any { it.row == clip.row && it.overlaps(clip) }
-    val moved = if (taken) map { if (it.atMs >= clip.atMs) it.copy(atMs = it.atMs + clip.timelineMs) else it } else this
+    // A sound that lies over another is simply heard with it.
+    val taken = ripples(clip) && any { it.row == clip.row && it.overlaps(clip) }
+    val moved = if (!taken) {
+        this
+    } else {
+        map { if (it.isSound == clip.isSound && it.atMs >= clip.atMs) it.copy(atMs = it.atMs + clip.timelineMs) else it }
+    }
     return moved + clip
 }
 
@@ -168,17 +180,19 @@ internal fun List<Clip>.lowered(id: Long): List<Clip> {
     return settled(mapOf(id to next - 0.5f))
 }
 
-/** Removes every stretch of the timeline with nothing on screen. */
+/** Removes every stretch of the timeline with nothing on screen; with only sounds, every silent one. */
 internal fun List<Clip>.closingGaps(): List<Clip> {
+    val sound = all { it.isSound }
     var end = 0L
     var taken = 0L // how much has been removed before the current clip
     val shift = HashMap<Long, Long>()
-    sortedBy { it.atMs }.forEach { clip ->
+    filter { it.isSound == sound }.sortedBy { it.atMs }.forEach { clip ->
         if (clip.atMs > end) taken += clip.atMs - end
         end = maxOf(end, clip.endAtMs)
         shift[clip.id] = taken
     }
-    return map { it.copy(atMs = it.atMs - shift.getValue(it.id)) }
+    // Sounds under the picture stay where they are.
+    return map { clip -> shift[clip.id]?.let { clip.copy(atMs = clip.atMs - it) } ?: clip }
 }
 
 /**
@@ -245,7 +259,7 @@ internal fun sourcePoint(
  */
 internal fun List<Clip>.hasPlainBase(moves: (Clip) -> Boolean = { false }): Boolean {
     var end = 0L
-    filter { it.row == 0 }.sortedBy { it.atMs }.forEach {
+    filter { !it.isSound && it.row == 0 }.sortedBy { it.atMs }.forEach {
         if (it.kind != ClipKind.Video && it.kind != ClipKind.Image) return false
         if (abs(it.atMs - end) > 1 || !it.isUnmoved || it.keys.isNotEmpty() || moves(it)) return false
         end = it.endAtMs

@@ -48,8 +48,9 @@ private val TRACK_HEIGHT = 56.dp // with one row
 private val ROW_HEIGHT = 46.dp // with several
 private val ROW_GAP = 4.dp
 private const val ROWS_SEEN = 3 // more than this scroll up and down
-private val SOUND_HEIGHT = 34.dp
+private val SOUND_HEIGHT = 34.dp // the one strip that stands for all sounds
 private val SOUND_STEP = 38.dp
+private val SEEN_HEIGHT = 20.dp // the picture's rows while the sounds are open
 
 /** Seconds between the labels of the time ruler; the first that leaves them far enough apart is used. */
 private val TICKS_MS = longArrayOf(1_000, 2_000, 5_000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000)
@@ -60,7 +61,7 @@ internal data class TimelineState(
     val timeMs: Long,
     val pxPerMs: Float,
     val selectedClip: Long?,
-    val selectedLayer: Long?,
+    val soundsOpen: Boolean, // the rows of sounds are open and the rows of what is seen are folded away
     val cover: Pair<String, Long>?,
 )
 
@@ -70,21 +71,19 @@ internal class TimelineActions(
     val scrubEnd: () -> Unit,
     val zoom: (Float) -> Unit,
     val clip: (Long) -> Unit,
-    val layer: (Long) -> Unit,
     val addClip: () -> Unit,
     val addSound: () -> Unit,
+    val sounds: () -> Unit, // opens or closes the rows of sounds
     val mute: () -> Unit,
     val cover: () -> Unit,
     val transition: (Long) -> Unit, // the fade after that clip
-    val trimStart: (TrimKind, Long, Boolean) -> Unit, // true: its start is dragged, false: its end
+    val trimStart: (Long, Boolean) -> Unit, // true: its start is dragged, false: its end
     val trimBy: (Float) -> Unit, // pixels, to the right is positive
     val trimEnd: () -> Unit,
     val moveStart: (Long) -> Unit, // a clip is held and dragged to another time
     val moveBy: (Float) -> Unit,
     val moveEnd: () -> Unit,
 )
-
-internal enum class TrimKind { Clip, Sound }
 
 /** Puts a child at [x] pixels and [top], at exactly the size it asks for, even past the edges of the timeline. */
 private fun Modifier.at(x: Float, top: Dp): Modifier = this
@@ -93,8 +92,10 @@ private fun Modifier.at(x: Float, top: Dp): Modifier = this
 
 /**
  * The timeline: the playhead stays in the middle and everything moves under it. A higher row is higher on screen and
- * covers the ones below it in the picture; the sounds are underneath. Drag to move through time, pinch to zoom, hold a
- * clip to drag it elsewhere. Only what is on screen is built, so long videos stay light.
+ * covers the ones below it in the picture. All sounds show as one strip underneath; opening it folds the picture's rows
+ * away and gives the sounds rows of their own. A project with only sound shows those rows all the time. Drag to move
+ * through time, pinch to zoom, hold a clip to drag it elsewhere. Only what is on screen is built, so long videos stay
+ * light.
  */
 @Composable
 internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: Modifier = Modifier) {
@@ -105,19 +106,25 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
     val pxPerMs = state.pxPerMs
     // The gesture handler lives across recompositions, so it must call the newest functions.
     val latest by rememberUpdatedState(actions)
-    val rows = clips.rowCount().coerceAtLeast(1)
+    val audioOnly = clips.isAudioOnly
+    val open = state.soundsOpen || audioOnly // the rows shown are those of the sounds
+    val folded = open && !audioOnly // with the picture's rows folded away above them
+    val sounds = clips.filter { it.isSound }
+    val shown = if (open) sounds else clips.filter { !it.isSound }
+    val rows = clips.rowCount(sound = open).coerceAtLeast(1)
     val rowHeight = if (rows == 1) TRACK_HEIGHT else ROW_HEIGHT
     val rowStep = rowHeight + ROW_GAP
     val rowsHeight = rowStep * minOf(rows, ROWS_SEEN)
-    val bottomRow = TRACK_TOP + rowsHeight - rowStep // where the first row is when the rows are scrolled all the way down
-    val soundTop = TRACK_TOP + rowsHeight + 4.dp
+    val rowsTop = if (folded) TRACK_TOP + SEEN_HEIGHT + ROW_GAP else TRACK_TOP
+    val bottomRow = rowsTop + rowsHeight - rowStep // the lowest place of a row on screen
+    val soundTop = rowsTop + rowsHeight + 4.dp
     val rowScroll = rememberScrollState()
-    // The first row stays in view when rows come and go.
-    LaunchedEffect(rows) { rowScroll.scrollTo(Int.MAX_VALUE) }
+    // The first row stays in view when rows come and go: it is the lowest of the picture's and the highest of the sounds'.
+    LaunchedEffect(rows, open) { rowScroll.scrollTo(if (open) 0 else Int.MAX_VALUE) }
 
     BoxWithConstraints(
         modifier
-            .height(soundTop + if (project.layers.isEmpty()) SOUND_STEP else SOUND_STEP * Lane.entries.size)
+            .height(if (open) soundTop else soundTop + SOUND_STEP)
             .clipToBounds()
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -148,13 +155,13 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
         val tile = with(density) { rowHeight.toPx() }
         val start = width / 2f - state.timeMs * pxPerMs // where time 0 is
         fun xOf(ms: Long) = start + ms * pxPerMs
-        fun topOf(row: Int) = rowStep * (rows - 1 - row) // the highest row comes first
+        fun topOf(row: Int) = rowStep * if (open) row else rows - 1 - row // the highest row of the picture comes first
 
         Ruler(total, start, pxPerMs, width)
 
         // Left of the start: mute the clips' own sound, and choose the cover.
         val side = with(density) { 60.dp.toPx() }
-        if (start > 0f && !clips.isAudioOnly) {
+        if (start > 0f && !audioOnly) {
             Column(
                 Modifier.at(start - side * 2.1f, bottomRow).size(rowHeight).clickable { latest.mute() },
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -183,21 +190,43 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
 
         // Handles on both ends of what is selected, to drag its start and end.
         @Composable
-        fun handles(kind: TrimKind, id: Long, fromMs: Long, untilMs: Long, top: Dp, height: Dp) {
+        fun handles(id: Long, fromMs: Long, untilMs: Long, top: Dp, height: Dp) {
             val wide = with(density) { 24.dp.toPx() }
             listOf(true, false).forEach { atStart ->
                 val x = xOf(if (atStart) fromMs else untilMs)
                 if (x > -wide && x < width + wide) {
-                    key(kind, id, atStart) {
-                        TrimHandle(if (atStart) x - wide else x, top, height, { latest.trimStart(kind, id, atStart) }, latest)
+                    key(id, atStart) {
+                        TrimHandle(if (atStart) x - wide else x, top, height, { latest.trimStart(id, atStart) }, latest)
                     }
                 }
             }
         }
 
-        Box(Modifier.at(0f, TRACK_TOP).width(maxWidth).height(rowsHeight).verticalScroll(rowScroll)) {
+        // The picture's rows folded into one thin strip; a tap brings them back.
+        if (folded) {
+            clips.filter { !it.isSound }.forEach { clip ->
+                val from = maxOf(xOf(clip.atMs), -tile)
+                val until = minOf(xOf(clip.endAtMs) - 2f, width + tile)
+                if (until > from) key("seen", clip.id) {
+                    Box(
+                        Modifier
+                            .at(from, TRACK_TOP)
+                            .width(with(density) { (until - from).toDp() })
+                            .height(SEEN_HEIGHT)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { latest.sounds() },
+                    )
+                }
+            }
+        }
+
+        Box(Modifier.at(0f, rowsTop).width(maxWidth).height(rowsHeight).verticalScroll(rowScroll)) {
             Box(Modifier.width(this@BoxWithConstraints.maxWidth).height(rowStep * rows)) {
-                clips.forEach { clip ->
+                if (open && sounds.isEmpty() && total > 0) {
+                    AddAudio(xOf(0), xOf(total), width, tile, 0.dp) { latest.addSound() }
+                }
+                shown.forEach { clip ->
                     val left = xOf(clip.atMs)
                     val right = xOf(clip.endAtMs)
                     val from = maxOf(left, -tile)
@@ -208,9 +237,13 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                                 .at(from, topOf(clip.row))
                                 .width(with(density) { (until - from).toDp() })
                                 .height(rowHeight)
+                                // A sound that starts after the picture has ended isn't heard.
+                                .alpha(if (clip.isSound && clip.atMs >= total) 0.4f else 1f)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(
-                                    if (clip.kind == ClipKind.Text) {
+                                    if (clip.isSound) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else if (clip.kind == ClipKind.Text) {
                                         MaterialTheme.colorScheme.primaryContainer
                                     } else {
                                         MaterialTheme.colorScheme.surfaceVariant
@@ -258,7 +291,8 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                                 }
                             }
                             Text(
-                                text = timelineClock(clip.timelineMs) + if (clip.speed != 1f) "  ${speedLabel(clip.speed)}" else "",
+                                text = timelineClock(clip.timelineMs) + (if (clip.speed != 1f) "  ${speedLabel(clip.speed)}" else "") +
+                                    if (clip.isSound) "  ${clip.name}" else "",
                                 fontSize = 10.sp,
                                 color = Color.White,
                                 maxLines = 1,
@@ -272,9 +306,9 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                 }
 
                 // Between two clips of a row, and at the end of the first: the fade there.
-                if (!clips.isAudioOnly) {
-                    val last = clips.filter { it.row == 0 }.maxByOrNull { it.endAtMs }?.id
-                    clips.forEach { clip ->
+                if (!open) {
+                    val last = shown.filter { it.row == 0 }.maxByOrNull { it.endAtMs }?.id
+                    shown.forEach { clip ->
                         val next = clips.following(clip)
                         val x = xOf(clip.endAtMs)
                         val beside = state.selectedClip == clip.id || state.selectedClip == next?.id // the handles are there
@@ -299,84 +333,44 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                     }
                 }
 
-                clips.firstOrNull { it.id == state.selectedClip }?.let { clip ->
-                    handles(TrimKind.Clip, clip.id, clip.atMs, clip.endAtMs, topOf(clip.row), rowHeight)
+                shown.firstOrNull { it.id == state.selectedClip }?.let { clip ->
+                    handles(clip.id, clip.atMs, clip.endAtMs, topOf(clip.row), rowHeight)
                 }
             }
         }
 
-        // The sound tracks under the rows.
-        if (project.layers.isEmpty()) {
-            if (total > 0) {
-                val from = maxOf(xOf(0), -tile)
-                val until = minOf(xOf(total), width + tile)
-                if (until > from) {
-                    Row(
-                        Modifier
-                            .at(from, soundTop)
-                            .width(with(density) { (until - from).toDp() })
-                            .height(SOUND_HEIGHT)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .clickable { latest.addSound() }
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("+  Add audio", style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                    }
-                }
-            }
-        } else {
-            Lane.entries.forEachIndexed { row, lane ->
-                val heard = project.layers.heard(lane, total).associate { it.layer.id to it.lengthMs }
-                project.layers.filter { it.lane == lane }.forEach { layer ->
-                    // A sound with nothing left to play (past the end) is drawn faded.
-                    val length = heard[layer.id] ?: layer.lengthMs
-                    val left = xOf(layer.atMs)
+        // All sounds as one strip under the picture's rows; a tap opens them.
+        if (!open && total > 0) {
+            if (sounds.isEmpty()) {
+                AddAudio(xOf(0), xOf(total), width, tile, soundTop) { latest.addSound() }
+            } else {
+                sounds.forEach { clip ->
+                    val left = xOf(clip.atMs)
                     val from = maxOf(left, -tile)
-                    val until = minOf(xOf(layer.atMs + length), width + tile)
-                    if (until > from) {
-                        key(layer.id) {
-                            Box(
-                                Modifier
-                                    .at(from, soundTop + SOUND_STEP * row)
-                                    .width(with(density) { (until - from).toDp() })
-                                    .height(SOUND_HEIGHT)
-                                    .alpha(if (layer.id in heard) 1f else 0.4f)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(MaterialTheme.colorScheme.secondaryContainer)
-                                    .clickable { latest.layer(layer.id) },
-                            ) {
-                                WaveStrip(
-                                    layer.path,
-                                    layer.sourceDurationMs,
-                                    layer.startMs + ((from - left) / pxPerMs).toLong(),
-                                    layer.startMs + ((until - left) / pxPerMs).toLong(),
-                                    Modifier.fillMaxSize().padding(vertical = 4.dp),
-                                )
-                                Text(
-                                    "${lane.name} · ${layer.name}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip,
-                                    modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 6.dp),
-                                )
-                                if (layer.id == state.selectedLayer) {
-                                    Box(Modifier.matchParentSize().border(2.dp, Color.White, RoundedCornerShape(4.dp)))
-                                }
-                            }
+                    val until = minOf(xOf(minOf(clip.endAtMs, total)), width + tile)
+                    if (until > from) key("sound", clip.id) {
+                        Box(
+                            Modifier
+                                .at(from, soundTop)
+                                .width(with(density) { (until - from).toDp() })
+                                .height(SOUND_HEIGHT)
+                                .clip(RoundedCornerShape(4.dp))
+                                // Sounds heard together show through each other.
+                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
+                                .clickable { latest.sounds() },
+                        ) {
+                            val perPx = clip.speed / pxPerMs
+                            WaveStrip(
+                                clip.path,
+                                clip.sourceDurationMs,
+                                clip.startMs + ((from - left) * perPx).toLong(),
+                                clip.startMs + ((until - left) * perPx).toLong(),
+                                Modifier.fillMaxSize().padding(vertical = 4.dp),
+                            )
                         }
                     }
                 }
             }
-        }
-        project.layers.firstOrNull { it.id == state.selectedLayer }?.let { layer ->
-            val length = project.layers.heard(layer.lane, total).firstOrNull { it.layer.id == layer.id }?.lengthMs
-                ?: layer.lengthMs
-            handles(
-                TrimKind.Sound, layer.id, layer.atMs, layer.atMs + length,
-                soundTop + SOUND_STEP * Lane.entries.indexOf(layer.lane), SOUND_HEIGHT,
-            )
         }
 
         // The playhead, and the button that adds to the end of the first row, which stays put.
@@ -393,6 +387,27 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
         ) {
             Icon(painterResource(com.avesdrop.suite.core.R.drawable.ic_s_add), contentDescription = "Add", tint = Color.Black)
         }
+    }
+}
+
+/** The bar from [left] to [right] pixels that offers to add a sound. */
+@Composable
+private fun AddAudio(left: Float, right: Float, width: Float, tile: Float, top: Dp, onClick: () -> Unit) {
+    val from = maxOf(left, -tile)
+    val until = minOf(right, width + tile)
+    if (until <= from) return
+    Row(
+        Modifier
+            .at(from, top)
+            .width(with(LocalDensity.current) { (until - from).toDp() })
+            .height(SOUND_HEIGHT)
+            .clip(RoundedCornerShape(4.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("+  Add audio", style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }
 

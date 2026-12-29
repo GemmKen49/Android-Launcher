@@ -3,61 +3,8 @@ package com.avesdrop.suite.feature.workspace
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** The extra sound tracks under the main timeline. */
-internal enum class Lane { Music, Voice }
-
 /** The longest a fade can be set to. */
 internal const val MAX_FADE_MS = 10_000L
-
-/**
- * A sound on one of the extra tracks: the part [startMs]..[endMs] of a file, starting at [atMs] on the timeline.
- * It stays at that time when the main clips are edited.
- */
-internal data class AudioLayer(
-    val id: Long,
-    val path: String,
-    val name: String,
-    val sourceDurationMs: Long,
-    val startMs: Long,
-    val endMs: Long,
-    val atMs: Long,
-    val lane: Lane,
-    val volume: Float = 1f,
-    val fadeInMs: Long = 0L,
-    val fadeOutMs: Long = 0L,
-) {
-    val lengthMs: Long get() = endMs - startMs
-}
-
-/** A layer and how much of it is actually heard. */
-internal data class Heard(val layer: AudioLayer, val lengthMs: Long) {
-    val endAtMs: Long get() = layer.atMs + lengthMs
-}
-
-/**
- * What one track plays on a timeline of [totalMs]: each sound runs until it is used up, the next one on the same track
- * starts, or the main timeline ends, whichever comes first. Sounds left with nothing to play are dropped.
- */
-internal fun List<AudioLayer>.heard(lane: Lane, totalMs: Long): List<Heard> {
-    val sorted = filter { it.lane == lane }.sortedBy { it.atMs }
-    return sorted.mapIndexedNotNull { i, layer ->
-        val next = sorted.getOrNull(i + 1)?.atMs ?: Long.MAX_VALUE
-        val end = minOf(layer.atMs + layer.lengthMs, next, totalMs)
-        if (end > layer.atMs) Heard(layer, end - layer.atMs) else null
-    }
-}
-
-/**
- * Where a sound dropped at [fromMs] on [lane] would start: there, or right after the sound already playing there.
- * Null when that leaves no room before the end of the timeline. [ignore] is the sound being moved.
- */
-internal fun List<AudioLayer>.freeSpot(lane: Lane, fromMs: Long, totalMs: Long, ignore: Long? = null): Long? {
-    var at = fromMs.coerceAtLeast(0L)
-    filter { it.id != ignore }.heard(lane, totalMs).forEach {
-        if (at >= it.layer.atMs && at < it.endAtMs) at = it.endAtMs
-    }
-    return at.takeIf { totalMs - it >= MIN_CLIP_MS }
-}
 
 /**
  * Loudness from 0 to 1 at position [at] of a sound [length] long, fading in over [fadeIn] and out over [fadeOut].
@@ -77,11 +24,10 @@ internal val RATIOS = listOf("", "9:16", "16:9", "1:1", "4:5", "4:3", "3:4")
 /** The export sizes, as the length of the picture's shorter side. */
 internal val RESOLUTIONS = listOf(480, 720, 1080, 2160)
 
-/** The whole video or audio project: the main track, the sounds under it, and how it is shown and exported. */
+/** The whole video or audio project: what is on the timeline and how it is shown and exported. */
 internal data class Project(
     val clips: List<Clip> = emptyList(),
-    val layers: List<AudioLayer> = emptyList(),
-    val muted: Boolean = false, // the main clips' own sound is off
+    val muted: Boolean = false, // the videos' own sound is off
     val ratio: String = "",
     val resolution: Int = 1080,
     val coverPath: String = "", // the picture chosen for the project list; "" uses the first clip
@@ -97,81 +43,41 @@ internal data class Project(
 /** The picture standing for the project before its own has been drawn: the chosen one, or the first clip's. */
 internal fun Project.cover(): Pair<String, Long>? {
     if (coverImage && coverPath.isNotEmpty()) return coverPath to 0L
-    val first = clips.filter { it.kind == ClipKind.Video || it.kind == ClipKind.Image }.minByOrNull { it.atMs } ?: return null
+    val first = clips.filter { (it.kind == ClipKind.Video || it.kind == ClipKind.Image) && !it.isDrawing }.minByOrNull { it.atMs } ?: return null
     return first.path to if (first.isStill) 0L else first.startMs
 }
 
-internal fun Project.adding(picked: List<Clip>, playheadMs: Long): Pair<Project, Int> {
-    val visuals = picked.filter { it.kind != ClipKind.Audio }
-    val sounds = picked.filter { it.kind == ClipKind.Audio }
-    var result = this
-    if (visuals.isNotEmpty()) {
-        result = if (result.clips.isAudioOnly) {
-            result.copy(clips = visuals.appendedTo(emptyList()), layers = emptyList())
-        } else {
-            result.copy(clips = result.clips + visuals.appendedTo(result.clips))
+/**
+ * With [picked] added: videos and pictures to the end of the first row. Sounds go to the end too while there is nothing
+ * to see, and otherwise start at [playheadMs], heard along with whatever else is playing there.
+ */
+internal fun Project.adding(picked: List<Clip>, playheadMs: Long): Project {
+    val visuals = picked.filter { !it.isSound }
+    val sounds = picked.filter { it.isSound }
+    var result = clips + visuals.appendedTo(clips)
+    result = if (result.all { it.isSound }) {
+        result + sounds.appendedTo(result)
+    } else {
+        val total = result.totalMs()
+        var at = if (total - playheadMs < MIN_CLIP_MS) 0L else playheadMs
+        result + sounds.map { sound ->
+            sound.copy(atMs = at, row = result.rowAbove(at, sound.timelineMs, sound = true)).also { at += sound.timelineMs }
         }
     }
-    if (visuals.isEmpty() && result.clips.accepts(ClipKind.Audio)) {
-        return result.copy(clips = (result.clips + sounds).settled()) to 0
-    }
-    return result.addingLayers(sounds, Lane.Music, playheadMs)
+    return copy(clips = result.settled())
 }
 
-/** Puts [sounds] one after the other on [lane], from [fromMs]. */
-internal fun Project.addingLayers(sounds: List<Clip>, lane: Lane, fromMs: Long): Pair<Project, Int> {
-    val total = clips.totalMs()
-    var layers = layers
-    var from = fromMs
-    var dropped = 0
-    sounds.forEach { clip ->
-        val at = layers.freeSpot(lane, from, total)
-        if (at == null) {
-            dropped++
-        } else {
-            layers = layers + AudioLayer(clip.id, clip.path, clip.name, clip.sourceDurationMs, clip.startMs, clip.endMs, at, lane)
-            from = at + (clip.endMs - clip.startMs)
-        }
-    }
-    return copy(layers = layers) to dropped
-}
-
-internal fun Project.encode(): String {
-    val array = JSONArray()
-    layers.forEach { l ->
-        array.put(
-            JSONObject()
-                .put("id", l.id).put("path", l.path).put("name", l.name)
-                .put("src", l.sourceDurationMs).put("start", l.startMs).put("end", l.endMs).put("at", l.atMs)
-                .put("lane", l.lane.name).put("volume", l.volume.toDouble())
-                .put("fadeIn", l.fadeInMs).put("fadeOut", l.fadeOutMs),
-        )
-    }
-    return JSONObject()
-        .put("clips", clips.encode()).put("layers", array).put("rows", 1)
-        .put("muted", muted).put("ratio", ratio).put("resolution", resolution)
-        .put("cover", coverPath).put("coverMs", coverMs)
-        .put("coverImage", coverImage).put("coverAt", coverAtMs)
-        .toString()
-}
+internal fun Project.encode(): String = JSONObject()
+    .put("clips", clips.encode()).put("rows", 1)
+    .put("muted", muted).put("ratio", ratio).put("resolution", resolution)
+    .put("cover", coverPath).put("coverMs", coverMs)
+    .put("coverImage", coverImage).put("coverAt", coverAtMs)
+    .toString()
 
 internal fun decodeProject(json: String): Project = try {
     val root = JSONObject(json)
-    val array = root.getJSONArray("layers")
-    val layers = (0 until array.length()).map { i ->
-        val o = array.getJSONObject(i)
-        AudioLayer(
-            id = o.getLong("id"), path = o.getString("path"), name = o.getString("name"),
-            sourceDurationMs = o.getLong("src"), startMs = o.getLong("start"), endMs = o.getLong("end"),
-            atMs = o.getLong("at"),
-            lane = Lane.entries.firstOrNull { it.name == o.optString("lane") } ?: Lane.Music,
-            volume = o.optDouble("volume", 1.0).toFloat(),
-            fadeInMs = o.optLong("fadeIn"), fadeOutMs = o.optLong("fadeOut"),
-        )
-    }
-    val project = Project(
+    var project = Project(
         clips = decodeClips(root.getString("clips")),
-        layers = layers,
         muted = root.optBoolean("muted"),
         ratio = root.optString("ratio"),
         resolution = root.optInt("resolution", 1080),
@@ -180,9 +86,39 @@ internal fun decodeProject(json: String): Project = try {
         coverImage = root.optBoolean("coverImage"),
         coverAtMs = root.optLong("coverAt", -1L),
     )
-    if (root.has("rows")) project else project.upgraded(root.optJSONArray("overlays") ?: JSONArray())
+    if (!root.has("rows")) project = project.upgraded(root.optJSONArray("overlays") ?: JSONArray())
+    project.withOldTracks(root.optJSONArray("layers"))
 } catch (e: Exception) {
     Project()
+}
+
+/**
+ * A project saved when sounds under the picture had a Music and a Voice track of their own. They become sounds like any
+ * other, each as long as it was heard: until the next one on its track, or the end of the picture.
+ */
+private fun Project.withOldTracks(array: JSONArray?): Project {
+    if (array == null || array.length() == 0) return this
+    val old = List(array.length()) { array.getJSONObject(it) }
+    val total = clips.totalMs()
+    val sounds = old.mapNotNull { o ->
+        val at = o.getLong("at")
+        val start = o.getLong("start")
+        val next = old.filter { it.optString("lane") == o.optString("lane") && it.getLong("at") > at }
+            .minOfOrNull { it.getLong("at") } ?: Long.MAX_VALUE
+        val length = minOf(o.getLong("end") - start, next - at, if (total > 0) total - at else Long.MAX_VALUE)
+        if (length <= 0) {
+            null
+        } else {
+            Clip(
+                id = o.getLong("id"), path = o.getString("path"), name = o.getString("name"),
+                sourceDurationMs = o.getLong("src"), startMs = start, endMs = start + length,
+                volume = o.optDouble("volume", 1.0).toFloat(), kind = ClipKind.Audio,
+                atMs = at, row = if (o.optString("lane") == "Voice") 1 else 0,
+                fadeInMs = o.optLong("fadeIn"), fadeOutMs = o.optLong("fadeOut"),
+            )
+        }
+    }
+    return copy(clips = (clips + sounds).settled())
 }
 
 /**
@@ -211,8 +147,7 @@ private fun Project.upgraded(tops: JSONArray): Project {
             x = o.optDouble("x", 0.5).toFloat(), y = o.optDouble("y", 0.5).toFloat(),
             scale = o.getDouble("size").toFloat(), byWidth = kind != ClipKind.Text,
             rotation = o.optDouble("rotation", 0.0).toFloat(),
-            text = o.optString("text"), textColor = o.optInt("color", -1),
-            textLook = TextLook.entries.firstOrNull { it.name == o.optString("look") } ?: TextLook.Outline,
+            text = o.optString("text"), face = oldFace(o.optInt("color", -1), o.optString("look")),
             keys = o.optJSONArray("keys")?.let { keys -> List(keys.length()) { keys.getInt(it) } }.orEmpty(),
             keyStrength = o.optInt("keyStrength", KEY_STRENGTH),
             keyFromMs = o.optLong("keyFrom"), keyToMs = o.optLong("keyTo"),

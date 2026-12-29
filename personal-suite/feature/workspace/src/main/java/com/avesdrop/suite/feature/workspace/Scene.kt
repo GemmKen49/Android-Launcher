@@ -27,43 +27,45 @@ private const val MAX_SIDE = 4096
 /** A transparent picture with a clip's words, sized for a frame [frameWidth] pixels wide. */
 internal fun renderText(clip: Clip, frameWidth: Int): Bitmap? {
     if (clip.text.isBlank()) return null
+    val face = clip.face
     val textSize = (clip.scale * frameWidth).coerceAtLeast(4f)
     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         this.textSize = textSize
         typeface = Typeface.DEFAULT_BOLD
-        color = clip.textColor
+        color = face.color
     }
     val wanted = clip.text.split('\n').maxOf { ceil(Layout.getDesiredWidth(it, paint)).toInt() }
     val width = wanted.coerceIn(1, (frameWidth * 0.95f).toInt().coerceAtLeast(1))
     val layout = StaticLayout.Builder.obtain(clip.text, 0, clip.text.length, paint, width)
         .setAlignment(Layout.Alignment.ALIGN_CENTER)
         .build()
-    val pad = ceil(textSize * 0.25f).toInt()
+    // Room around the words for half the outline, and for the box's margin when there is one.
+    val margin = maxOf(0.25f, if (face.outline) face.outlineWidth / 2 else 0f, if (face.box) face.boxPad else 0f)
+    val pad = ceil(textSize * margin).toInt()
     val bitmap = Bitmap.createBitmap(
         (width + 2 * pad).coerceAtMost(MAX_SIDE),
         (layout.height + 2 * pad).coerceAtMost(MAX_SIDE),
         Bitmap.Config.ARGB_8888,
     )
     val canvas = Canvas(bitmap)
-    val c = clip.textColor
-    val brightness = (0.299f * (c shr 16 and 255) + 0.587f * (c shr 8 and 255) + 0.114f * (c and 255)) / 255f
-    val behind = if (brightness > 0.45f) android.graphics.Color.BLACK else android.graphics.Color.WHITE
-    if (clip.textLook == TextLook.Box) {
+    if (face.box) {
         val box = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = behind
-            alpha = 190
+            color = face.boxColor
+            alpha = (face.boxAlpha * 255).roundToInt().coerceIn(0, 255)
         }
-        canvas.drawRoundRect(RectF(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat()), pad.toFloat(), pad.toFloat(), box)
+        val out = pad - textSize * face.boxPad
+        val corner = textSize * face.boxPad
+        canvas.drawRoundRect(RectF(out, out, bitmap.width - out, bitmap.height - out), corner, corner, box)
     }
     canvas.translate(pad.toFloat(), pad.toFloat())
-    if (clip.textLook == TextLook.Outline) {
+    if (face.outline && face.outlineWidth > 0f) {
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = textSize * 0.14f
+        paint.strokeWidth = textSize * face.outlineWidth
         paint.strokeJoin = Paint.Join.ROUND
-        paint.color = behind
+        paint.color = face.outlineColor
         layout.draw(canvas)
         paint.style = Paint.Style.FILL
-        paint.color = clip.textColor
+        paint.color = face.color
     }
     layout.draw(canvas)
     return bitmap

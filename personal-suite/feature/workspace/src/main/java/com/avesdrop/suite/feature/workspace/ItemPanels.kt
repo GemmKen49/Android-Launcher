@@ -19,10 +19,6 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import com.avesdrop.suite.core.R as CoreR
 
-private val TEXT_COLORS = listOf(
-    0xFFFFFFFF, 0xFF000000, 0xFFFFD600, 0xFFE53935, 0xFF1E88E5, 0xFF43A047, 0xFFEC407A, 0xFFFB8C00,
-).map { it.toInt() }
-
 internal enum class ItemEdit(val title: String) { Transform("Size and position"), Words("Text"), Green("Green screen") }
 
 /** The panel under the picture that changes one clip. Nothing is kept until it is applied. */
@@ -90,30 +86,13 @@ private fun TextFields(clip: Clip, onChange: (Clip) -> Unit) {
         maxLines = 3,
         modifier = Modifier.fillMaxWidth(),
     )
-    Row(
-        Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        TEXT_COLORS.forEach { color ->
-            Box(
-                Modifier
-                    .size(32.dp)
-                    .background(Color(color), CircleShape)
-                    .border(
-                        if (color == clip.textColor) 3.dp else 1.dp,
-                        if (color == clip.textColor) MaterialTheme.colorScheme.primary else Color.Gray,
-                        CircleShape,
-                    )
-                    .clickable { onChange(clip.copy(textColor = color)) },
-            )
-        }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextLook.entries.forEach { look ->
-            FilterChip(selected = clip.textLook == look, onClick = { onChange(clip.copy(textLook = look)) }, label = { Text(look.name) })
-        }
-    }
+    TextFaceFields(clip.face) { onChange(clip.copy(face = it)) }
     SizeField(clip, onChange)
+    NumberField(
+        "Rotation", (((clip.rotation % 360) + 360) % 360).roundToInt() % 360f, 0f..359f,
+        { onChange(clip.copy(rotation = it)) }, unit = "°", wraps = true,
+    )
+    Text("Drag it on the picture to move it; pinch or use its handles to resize and turn it.", style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable

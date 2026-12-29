@@ -104,6 +104,9 @@ internal class ProjectStore(context: Context) {
     /** Where freeze frames are kept: pictures of our own, unlike everything else a project refers to. */
     fun newFrameFile(): File = File(File(filesDir, "workspace_frames").apply { mkdirs() }, "frame_${System.nanoTime()}.jpg")
 
+    /** A new file for the picture of a drawing, kept and removed like the freeze frames. */
+    fun newDrawingFile(): File = File(File(filesDir, "workspace_frames").apply { mkdirs() }, "drawing_${System.nanoTime()}.png")
+
     /** A new file for a reversed clip, kept and removed like the freeze frames. */
     fun newReverseFile(): File = File(File(filesDir, "workspace_frames").apply { mkdirs() }, "reverse_${System.nanoTime()}.mp4")
 

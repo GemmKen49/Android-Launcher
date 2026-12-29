@@ -132,6 +132,7 @@ internal fun replacement(old: Clip, new: Clip): Clip {
         transition = old.transition, transitionMs = old.transitionMs,
         atMs = old.atMs, row = old.row, x = old.x, y = old.y, scale = old.scale, byWidth = old.byWidth, rotation = old.rotation,
         keys = old.keys, keyStrength = old.keyStrength, keyFromMs = old.keyFromMs, keyToMs = old.keyToMs,
+        fadeInMs = old.fadeInMs, fadeOutMs = old.fadeOutMs,
     )
     return if (new.kind == ClipKind.Image) {
         kept.copy(startMs = 0L, endMs = old.timelineMs.coerceIn(MIN_CLIP_MS, IMAGE_MAX_MS))
@@ -141,17 +142,12 @@ internal fun replacement(old: Clip, new: Clip): Clip {
     }
 }
 
-/**
- * The sound of clip [index] moved to an extra track, where it can be edited on its own; the clip itself goes silent.
- * Null when neither track is free for that stretch.
- */
-internal fun Project.extractingSound(index: Int, id: Long): Project? {
+/** The sound of clip [index] made a clip of its own, under the picture; the video itself goes silent. */
+internal fun Project.extractingSound(index: Int, id: Long): Project {
     val clip = clips[index]
-    val at = clip.atMs
-    val until = at + clip.timelineMs
-    val total = clips.totalMs()
-    val lane = Lane.entries.firstOrNull { lane -> layers.heard(lane, total).none { it.layer.atMs < until && it.endAtMs > at } }
-        ?: return null
-    val layer = AudioLayer(id, clip.path, clip.name, clip.sourceDurationMs, clip.startMs, clip.endMs, at, lane, volume = clip.volume)
-    return copy(clips = clips.toMutableList().also { it[index] = clip.copy(volume = 0f) }, layers = layers + layer)
+    val sound = Clip(
+        id, clip.path, clip.name, clip.sourceDurationMs, clip.startMs, clip.endMs, volume = clip.volume, kind = ClipKind.Audio,
+        atMs = clip.atMs, row = clips.rowAbove(clip.atMs, clip.timelineMs, sound = true),
+    )
+    return copy(clips = clips.toMutableList().also { it[index] = clip.copy(volume = 0f) } + sound)
 }

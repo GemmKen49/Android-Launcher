@@ -34,16 +34,15 @@ internal fun isAudioPath(path: String): Boolean =
 private val PICTURE_FORMATS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp")
 
 /**
- * Picks videos, pictures and songs, kept in the order they were tapped. With [lane] set, only songs are offered, for
- * that extra track.
+ * Picks videos, pictures and songs, kept in the order they were tapped. With [soundsOnly], only songs are offered.
  */
 @Composable
 internal fun MediaPickerDialog(
     kind: ClipKind,
-    lane: Lane?,
     onKind: (ClipKind) -> Unit,
     onPick: (List<Clip>) -> Unit,
     onDismiss: () -> Unit,
+    soundsOnly: Boolean = false,
     replacing: Boolean = false, // one file in another's place: [kind] stays of the same sort and a tap picks at once
     single: String? = null, // only one file is wanted, and this is the title
     kinds: List<ClipKind> = emptyList(), // with [single]: the sorts to choose between
@@ -58,7 +57,7 @@ internal fun MediaPickerDialog(
         picked = if (picked.any { it.path == clip.path }) picked.filterNot { it.path == clip.path } else picked + clip
     }
     fun number(path: String): Int = picked.indexOfFirst { it.path == path } + 1
-    val title = single ?: if (replacing) "Replace with" else if (lane == null) "Add to timeline" else "Add ${lane.name.lowercase()}"
+    val title = single ?: if (replacing) "Replace with" else if (soundsOnly) "Add audio" else "Add to timeline"
     FullScreenDialog(
         title = title,
         onDismiss = onDismiss,
@@ -70,7 +69,7 @@ internal fun MediaPickerDialog(
             }
         },
     ) {
-        if (lane == null && (single == null || kinds.size > 1)) {
+        if (!soundsOnly && (single == null || kinds.size > 1)) {
             Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val options = when {
                     single != null -> kinds

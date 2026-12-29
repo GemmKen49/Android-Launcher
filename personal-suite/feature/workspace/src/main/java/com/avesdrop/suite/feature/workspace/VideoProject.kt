@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.workspace
 
+import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -13,7 +14,6 @@ internal const val IMAGE_MAX_MS = 600_000L
 
 internal enum class ClipKind { Video, Image, Audio, Text }
 
-internal enum class TextLook { Plain, Outline, Box }
 
 internal const val KEY_STRENGTH = 40
 internal const val TEXT_DEFAULT_SIZE = 0.08f
@@ -28,7 +28,7 @@ internal val PICTURE_SIZES = 0.05f..5f
  * export writes a new file.
  *
  * Videos, pictures and texts are all placed the same way: from [atMs] on, in [row] (a higher row covers the ones below),
- * with their middle at [x], [y] of the frame. In a timeline of nothing but sound the clips simply follow each other.
+ * with their middle at [x], [y] of the frame. Sounds have rows of their own and are all heard together.
  */
 internal data class Clip(
     val id: Long,
@@ -54,8 +54,10 @@ internal data class Clip(
     val byWidth: Boolean = false, // [scale] is a share of the frame width instead (from older projects)
     val rotation: Float = 0f, // degrees clockwise, on top of [turns]
     val text: String = "",
-    val textColor: Int = -1,
-    val textLook: TextLook = TextLook.Outline,
+    val face: TextFace = TextFace(), // how a text is lettered
+    val ink: List<InkStroke> = emptyList(), // a drawing: the strokes its picture is made of, as fractions of that picture
+    val fadeInMs: Long = 0L, // of a sound
+    val fadeOutMs: Long = 0L,
     val keys: List<Int> = emptyList(), // green screen: the colors made see-through
     val keyStrength: Int = KEY_STRENGTH,
     val keyFromMs: Long = 0L, // when the green screen starts, counted from the start of the clip
@@ -64,6 +66,10 @@ internal data class Clip(
     /** How long this clip lasts on the timeline (a faster clip is shorter). */
     val timelineMs: Long get() = ((endMs - startMs) / speed).toLong()
     val endAtMs: Long get() = atMs + timelineMs
+
+    val isSound: Boolean get() = kind == ClipKind.Audio
+
+    val isDrawing: Boolean get() = ink.isNotEmpty()
 
     /** A picture or text: it has no time of its own and can be shown as long as wanted. */
     val isStill: Boolean get() = kind == ClipKind.Image || kind == ClipKind.Text
@@ -86,9 +92,6 @@ internal data class Located(val index: Int, val clipStartMs: Long, val offsetMs:
 /** A timeline of nothing but sound is saved as audio; anything with a picture is saved as a video. */
 internal val List<Clip>.isAudioOnly: Boolean get() = isNotEmpty() && all { it.kind == ClipKind.Audio }
 
-/** The main track holds either sound or pictures; sound under pictures goes on the Music or Voice track. */
-internal fun List<Clip>.accepts(kind: ClipKind): Boolean = isEmpty() || (kind == ClipKind.Audio) == isAudioOnly
-
 internal data class FrameSize(val width: Int, val height: Int)
 
 /** A picture of the shape [width]:[height] whose shorter side is [shortSide], with the even sides encoders need. */
@@ -105,36 +108,42 @@ internal fun frameSize(width: Int, height: Int, shortSide: Int): FrameSize {
 internal data class SimpleCut(val startMs: Long, val endMs: Long, val keepSelection: Boolean)
 
 internal fun List<Clip>.simpleCut(): SimpleCut? {
-    if (!isAudioOnly || any { it.speed != 1f || it.volume != 1f || it.path != first().path }) return null
-    val first = first()
+    if (!isAudioOnly || any { it.speed != 1f || it.volume != 1f || it.fadeInMs > 0 || it.fadeOutMs > 0 || it.path != first().path }) {
+        return null
+    }
+    // The pieces must follow each other from the start, in one row.
+    val pieces = sortedBy { it.atMs }
+    var end = 0L
+    pieces.forEach {
+        if (it.row != 0 || abs(it.atMs - end) > 1) return null
+        end = it.endAtMs
+    }
+    val first = pieces.first()
     if (size == 1) return SimpleCut(first.startMs, first.endMs, keepSelection = true)
-    val last = last()
+    val last = pieces.last()
     val removedMiddle = size == 2 && first.startMs == 0L && last.endMs == last.sourceDurationMs && first.endMs < last.startMs
     return if (removedMiddle) SimpleCut(first.endMs, last.startMs, keepSelection = false) else null
 }
 
-internal fun List<Clip>.totalMs(): Long = maxOfOrNull { it.endAtMs } ?: 0L
+/** How long the timeline is: to the end of what is seen, or with nothing to see, to the end of the last sound. */
+internal fun List<Clip>.totalMs(): Long =
+    filter { !it.isSound }.maxOfOrNull { it.endAtMs } ?: maxOfOrNull { it.endAtMs } ?: 0L
 
+/** A sound and how much of it is heard: what runs past the end of the timeline is not. */
+internal data class Heard(val clip: Clip, val lengthMs: Long)
+
+internal fun List<Clip>.heard(): List<Heard> {
+    val total = totalMs()
+    return filter { it.isSound }.mapNotNull { clip ->
+        val length = minOf(clip.timelineMs, total - clip.atMs)
+        if (length > 0) Heard(clip, length) else null
+    }
+}
 
 /** Where the moment [sourceMs] of the file [path] now is on the timeline, or null when it was cut away. */
 internal fun List<Clip>.timelineOf(path: String, sourceMs: Long): Long? {
     val clip = firstOrNull { it.path == path && (it.isStill || (sourceMs >= it.startMs && sourceMs < it.endMs)) } ?: return null
     return clip.atMs + if (clip.isStill) 0L else ((sourceMs - clip.startMs) / clip.speed).toLong()
-}
-
-/** For a timeline of nothing but sound, which is played as one list. */
-internal fun List<Clip>.locate(timeMs: Long): Located? {
-    if (isEmpty()) return null
-    var start = 0L
-    forEachIndexed { index, clip ->
-        val length = clip.timelineMs
-        if (timeMs < start + length) {
-            return Located(index, start, ((timeMs - start).coerceAtLeast(0) * clip.speed).toLong())
-        }
-        start += length
-    }
-    val last = last()
-    return Located(lastIndex, start - last.timelineMs, last.endMs - last.startMs)
 }
 
 internal fun List<Clip>.encode(): String {
@@ -155,7 +164,8 @@ internal fun List<Clip>.encode(): String {
                 .put("fade", c.transition).put("fadeMs", c.transitionMs)
                 .put("at", c.atMs).put("row", c.row).put("x", c.x.toDouble()).put("y", c.y.toDouble())
                 .put("scale", c.scale.toDouble()).put("byWidth", c.byWidth).put("angle", c.rotation.toDouble())
-                .put("text", c.text).put("textColor", c.textColor).put("textLook", c.textLook.name)
+                .put("text", c.text).put("face", faceJson(c.face)).put("ink", strokesJson(c.ink))
+                .put("fadeIn", c.fadeInMs).put("fadeOut", c.fadeOutMs)
                 .put("keys", JSONArray(c.keys)).put("keyStrength", c.keyStrength)
                 .put("keyFrom", c.keyFromMs).put("keyTo", c.keyToMs),
         )
@@ -186,8 +196,10 @@ internal fun decodeClips(json: String): List<Clip> = try {
             x = o.optDouble("x", 0.5).toFloat(), y = o.optDouble("y", 0.5).toFloat(),
             scale = o.optDouble("scale", 1.0).toFloat(), byWidth = o.optBoolean("byWidth"),
             rotation = o.optDouble("angle", 0.0).toFloat(),
-            text = o.optString("text"), textColor = o.optInt("textColor", -1),
-            textLook = TextLook.entries.firstOrNull { it.name == o.optString("textLook") } ?: TextLook.Outline,
+            text = o.optString("text"),
+            face = o.optJSONObject("face")?.let { faceOf(it) } ?: oldFace(o.optInt("textColor", -1), o.optString("textLook")),
+            ink = strokesOf(o.optJSONArray("ink")),
+            fadeInMs = o.optLong("fadeIn"), fadeOutMs = o.optLong("fadeOut"),
             keys = o.optJSONArray("keys")?.let { keys -> List(keys.length()) { keys.getInt(it) } }.orEmpty(),
             keyStrength = o.optInt("keyStrength", KEY_STRENGTH),
             keyFromMs = o.optLong("keyFrom"), keyToMs = o.optLong("keyTo"),
@@ -211,4 +223,19 @@ internal fun timelineClock(ms: Long): String {
 internal fun editorClock(ms: Long): String {
     val total = ms.coerceAtLeast(0)
     return String.format(Locale.US, "%d:%04.1f", total / 60_000, (total % 60_000) / 1000.0)
+}
+
+/** Texts saved before they could be styled in detail had one of three looks. */
+internal fun oldFace(color: Int, look: String): TextFace {
+    val brightness = (0.299f * (color shr 16 and 255) + 0.587f * (color shr 8 and 255) + 0.114f * (color and 255)) / 255f
+    val behind = if (brightness > 0.45f) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+    return TextFace(
+        color = color,
+        outline = look == "Outline" || look.isEmpty(),
+        outlineColor = behind,
+        outlineWidth = 0.14f,
+        box = look == "Box",
+        boxColor = behind,
+        boxAlpha = 0.75f,
+    )
 }
