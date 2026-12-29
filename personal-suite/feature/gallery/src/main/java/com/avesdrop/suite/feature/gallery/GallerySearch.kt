@@ -1,30 +1,12 @@
 package com.avesdrop.suite.feature.gallery
 
 import android.media.ExifInterface
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -36,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Searchable camera text (make, model, lens, software, ISO, aperture, focal length) per image, read from the files'
- * EXIF in the background the first time the Search page opens and kept until the app process ends.
+ * EXIF in the background once something is typed in the search field and kept until the app process ends.
  */
 internal object MetaIndex {
     private val text = ConcurrentHashMap<String, String>()
@@ -84,83 +66,33 @@ private fun dateText(ms: Long): String {
     }.lowercase()
 }
 
+/** What the search field leaves over, and how far the reading of camera info has come. */
+internal class PhotoSearch(val active: Boolean, val results: List<MediaItem>, val indexed: Int)
+
 /**
- * Gallery search: every word you type must match somewhere in the file name, the date, or the camera info.
- * Results use the same day-grouped grid as Photos.
+ * Every word typed must match somewhere in the file name, the date, or the camera info. Camera info is read in the
+ * background once something is typed, and the results fill up as it arrives.
  */
 @Composable
-internal fun GallerySearchPage(
-    all: List<MediaItem>,
-    columns: Int,
-    onOpen: (List<MediaItem>, Int) -> Unit,
-    selection: Set<String> = emptySet(),
-    onSelect: (MediaItem) -> Unit = {},
-    onSelectDay: (List<MediaItem>) -> Unit = {},
-    onResults: (List<MediaItem>) -> Unit = {},
-    modifier: Modifier = Modifier,
-) {
-    var query by rememberSaveable { mutableStateOf("") }
-    val focus = LocalFocusManager.current
-    val base = remember(all) { all.map { it to (it.name + " " + dateText(it.dateMs)).lowercase() } }
+internal fun rememberPhotoSearch(all: List<MediaItem>, query: String): PhotoSearch {
+    val terms = remember(query) { query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() } }
+    val active = terms.isNotEmpty()
+    val base = remember(all) { lazy { all.map { it to (it.name + " " + dateText(it.dateMs)).lowercase() } } }
 
-    // Camera info arrives in the background; the results refresh as it does.
     var indexed by remember { mutableIntStateOf(0) }
-    LaunchedEffect(all) {
-        indexed = 0
-        MetaIndex.index(all) { indexed = it }
+    LaunchedEffect(all, active) {
+        if (active) MetaIndex.index(all) { indexed = it }
     }
 
-    val terms = remember(query) { query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() } }
     val results = remember(terms, base, indexed) {
-        if (terms.isEmpty()) {
+        if (!active) {
             emptyList()
         } else {
-            base.filter { (item, text) ->
+            base.value.filter { (item, text) ->
                 val meta = MetaIndex.get(item).orEmpty()
                 terms.all { term -> term in text || term in meta }
             }.map { it.first }
         }
     }
-
-    LaunchedEffect(results) { onResults(results) }
-
-    Column(modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            singleLine = true,
-            placeholder = { Text("Search name, date or camera") },
-            trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text("✕") } },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        )
-        if (indexed < all.size) {
-            Text(
-                text = "Reading camera info… $indexed / ${all.size}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-        }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                terms.isEmpty() -> Text(
-                    "Type a file name, a date (2025, March) or a camera or lens",
-                    Modifier.align(Alignment.Center).padding(24.dp),
-                )
-                results.isEmpty() -> Text("No matches", Modifier.align(Alignment.Center))
-                else -> PhotosGrid(
-                    items = results,
-                    columns = columns,
-                    dynamic = false,
-                    onOpen = { onOpen(results, it) },
-                    modifier = Modifier.fillMaxSize(),
-                    selection = selection,
-                    onSelect = onSelect,
-                    onSelectDay = onSelectDay,
-                )
-            }
-        }
-    }
+    return PhotoSearch(active, results, indexed)
 }

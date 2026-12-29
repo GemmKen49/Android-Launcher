@@ -1,5 +1,7 @@
 package com.avesdrop.suite.feature.gallery
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import android.content.Context
 import android.content.Intent
 import android.graphics.ImageDecoder
@@ -134,15 +136,22 @@ private fun Modifier.sheetSwipe(controller: SheetController, enabled: () -> Bool
 /**
  * Full-screen viewer over [items]. Swipe sideways for the next image, pinch or double-tap to zoom,
  * tap to hide the bars (and the status bar with them), swipe up for the details and metadata. The bottom bar has
- * Info, Edit (opens the photo in Workspace), Share and Rotate (turns the screen between portrait and landscape).
+ * Info, Edit (opens the photo in Workspace), Share, Trash and Rotate (turns the screen between portrait and landscape).
  */
 @Composable
-internal fun Viewer(items: List<MediaItem>, startIndex: Int, onClose: () -> Unit, onEdit: (MediaItem) -> Unit) {
+internal fun Viewer(
+    items: List<MediaItem>,
+    startIndex: Int,
+    onClose: () -> Unit,
+    onEdit: (MediaItem) -> Unit,
+    onTrash: (MediaItem) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheet = remember { SheetController(scope) }
     val pagerState = rememberPagerState(initialPage = startIndex.coerceIn(0, items.lastIndex)) { items.size }
     var barsVisible by remember { mutableStateOf(true) }
+    var trashing by remember { mutableStateOf<MediaItem?>(null) } // asked about before it goes
     var zoomedPage by remember { mutableIntStateOf(-1) }
     var landscape by remember { mutableStateOf(false) }
     val immersive = LocalAppearance.current.viewerImmersive
@@ -193,7 +202,8 @@ internal fun Viewer(items: List<MediaItem>, startIndex: Int, onClose: () -> Unit
             )
         }
 
-        val current = items[pagerState.currentPage]
+        // The list gets shorter when an image is trashed, a moment before the pager knows.
+        val current = items[pagerState.currentPage.coerceIn(0, items.lastIndex)]
 
         if (barsVisible && !sheetOpen) {
             TopBar(item = current, onBack = onClose, modifier = Modifier.align(Alignment.TopCenter))
@@ -203,6 +213,7 @@ internal fun Viewer(items: List<MediaItem>, startIndex: Int, onClose: () -> Unit
                     onInfo = { sheet.settle(true) },
                     onEdit = { onEdit(current) },
                     onShare = { share(context, current) },
+                    onDelete = { trashing = current },
                     onRotate = { landscape = !landscape },
                     modifier = Modifier,
                 )
@@ -210,6 +221,24 @@ internal fun Viewer(items: List<MediaItem>, startIndex: Int, onClose: () -> Unit
         }
 
         if (sheetOpen) DetailsSheet(item = current, sheet = sheet)
+    }
+
+    trashing?.let { item ->
+        AlertDialog(
+            onDismissRequest = { trashing = null },
+            title = { Text("Move to trash?") },
+            text = { Text(item.name) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        trashing = null
+                        zoomedPage = -1
+                        onTrash(item)
+                    },
+                ) { Text("Move to trash") }
+            },
+            dismissButton = { TextButton(onClick = { trashing = null }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -235,7 +264,14 @@ private fun TopBar(item: MediaItem, onBack: () -> Unit, modifier: Modifier) {
 }
 
 @Composable
-private fun BottomBar(onInfo: () -> Unit, onEdit: () -> Unit, onShare: () -> Unit, onRotate: () -> Unit, modifier: Modifier) {
+private fun BottomBar(
+    onInfo: () -> Unit,
+    onEdit: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+    onRotate: () -> Unit,
+    modifier: Modifier,
+) {
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -248,6 +284,7 @@ private fun BottomBar(onInfo: () -> Unit, onEdit: () -> Unit, onShare: () -> Uni
         ViewerButton(CoreR.drawable.ic_s_info, "Info", onInfo)
         ViewerButton(CoreR.drawable.ic_s_edit, "Edit", onEdit)
         ViewerButton(CoreR.drawable.ic_s_share, "Share", onShare)
+        ViewerButton(CoreR.drawable.ic_s_delete, "Move to trash", onDelete)
         ViewerButton(CoreR.drawable.ic_s_screen_rotate, "Rotate screen", onRotate)
     }
 }

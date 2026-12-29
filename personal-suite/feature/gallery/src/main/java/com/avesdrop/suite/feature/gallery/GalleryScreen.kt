@@ -1,15 +1,16 @@
 package com.avesdrop.suite.feature.gallery
 
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import com.avesdrop.suite.core.R as CoreR
 import com.avesdrop.suite.core.storage.RecentOpened
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.annotation.DrawableRes
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,12 +38,6 @@ import com.avesdrop.suite.core.design.EmptyMessage
 import com.avesdrop.suite.core.media.rescanFolders
 import android.os.Environment
 
-private enum class GalleryPage(val label: String, @DrawableRes val icon: Int) {
-    Search("Search", R.drawable.ic_nav_search),
-    Photos("Photos", R.drawable.ic_nav_photos),
-    Albums("Albums", R.drawable.ic_nav_albums),
-}
-
 /** Trashing runs on an app-wide scope, so leaving the screen can't cut it short. */
 private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -59,15 +54,44 @@ private fun SelectionBar(
     onClear: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+        modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("$count selected", Modifier.padding(horizontal = 8.dp))
-        TextButton(onClick = onThisDay) { Text("This day") }
-        TextButton(onClick = onShare) { Text("Share") }
-        TextButton(onClick = onTrash) { Text("Trash") }
-        TextButton(onClick = onProperties, enabled = canShowProperties) { Text("Properties") }
-        TextButton(onClick = onClear) { Text("✕") }
+        Text("$count selected", Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 1)
+        BarButton(R.drawable.ic_select_day, "Select this day", onThisDay)
+        BarButton(CoreR.drawable.ic_s_share, "Share", onShare)
+        BarButton(CoreR.drawable.ic_s_delete, "Move to trash", onTrash)
+        BarButton(CoreR.drawable.ic_s_info, "Properties", onProperties, enabled = canShowProperties)
+        BarButton(CoreR.drawable.ic_s_close, "Clear selection", onClear)
+    }
+}
+
+@Composable
+private fun BarButton(icon: Int, label: String, onClick: () -> Unit, enabled: Boolean = true) {
+    IconButton(onClick = onClick, enabled = enabled) { Icon(painterResource(icon), contentDescription = label) }
+}
+
+/** The search field that stays above the photos. */
+@Composable
+private fun SearchBar(query: String, onQuery: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    Surface {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQuery,
+            singleLine = true,
+            placeholder = { Text("Search name, date or camera") },
+            leadingIcon = { Icon(painterResource(CoreR.drawable.ic_s_search), contentDescription = null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) BarButton(CoreR.drawable.ic_s_close, "Clear search", { onQuery("") })
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        )
     }
 }
 
@@ -102,8 +126,7 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
     LaunchedEffect(media) {
         media?.forEach { if (sizes.put(it.id, it.size).let { before -> before != null && before != it.size }) ThumbCache.invalidate(it.id) }
     }
-    var page by rememberSaveable { mutableStateOf(GalleryPage.Photos) }
-    var albumId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
     var viewer by remember { mutableStateOf<ViewerRequest?>(null) }
     LaunchedEffect(viewer) {
         viewer?.let { open -> open.items.getOrNull(open.index)?.let { RecentOpened.record(context, it.path) } }
@@ -113,15 +136,10 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
     var lastSelected by remember { mutableStateOf<MediaItem?>(null) }
     var properties by remember { mutableStateOf<List<File>?>(null) }
     var shareItems by remember { mutableStateOf<List<MediaItem>?>(null) }
-    var searchResults by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
 
     val all = media.orEmpty()
-    val albums = remember(all) {
-        all.groupBy { it.bucketId }
-            .map { (id, list) -> Album(id, list.first().bucketName, list) }
-            .sortedBy { it.name.lowercase() }
-    }
-    val openAlbum = albums.firstOrNull { it.id == albumId }
+    val search = rememberPhotoSearch(all, query)
+    val shown = if (search.active) search.results else all
 
     // Another part of the suite asked to show an image: open it among the images of its folder.
     LaunchedEffect(openPath, media) {
@@ -174,58 +192,68 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
         }
     }
 
-    BackHandler(enabled = viewer == null && openAlbum != null) { albumId = null }
+    /** One photo from the viewer to the trashcan; the viewer moves on to a neighbour, or closes with the last one. */
+    fun trashViewed(item: MediaItem) {
+        val app = context.applicationContext
+        workScope.launch {
+            val moved = SuiteTrash.trash(app, File(item.path))
+            if (moved) MediaScannerConnection.scanFile(app, arrayOf(item.path), null, null)
+            withContext(Dispatchers.Main) {
+                Toast.makeText(app, if (moved) "Moved to trash" else "Couldn't move it to trash", Toast.LENGTH_SHORT).show()
+                if (!moved) return@withContext
+                val open = viewer
+                if (open != null) {
+                    val at = open.items.indexOfFirst { it.path == item.path }
+                    if (at >= 0) {
+                        val left = open.items.filterIndexed { index, _ -> index != at }
+                        viewer = if (left.isEmpty()) null else ViewerRequest(left, at.coerceAtMost(left.lastIndex))
+                    }
+                }
+                reloadTick++
+            }
+        }
+    }
+
+    BackHandler(enabled = viewer == null && query.isNotEmpty()) { query = "" }
     BackHandler(enabled = selection.isNotEmpty() && viewer == null && properties == null) { selection = emptySet() }
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
+            topBar = { SearchBar(query) { query = it } },
             bottomBar = {
-                Column {
-                    if (selection.isNotEmpty()) {
-                        Surface(tonalElevation = 3.dp) {
-                    SelectionBar(
-                        count = selection.size,
-                        canShowProperties = selection.size in 1..2,
-                        onThisDay = {
-                            val anchor = lastSelected
-                            if (anchor != null) {
-                                val day = dayOf(anchor.dateMs)
-                                val visible = when {
-                                    page == GalleryPage.Search -> searchResults
-                                    page == GalleryPage.Albums && openAlbum != null -> openAlbum.items
-                                    else -> all
+                if (selection.isNotEmpty()) {
+                    Surface(tonalElevation = 3.dp) {
+                        SelectionBar(
+                            count = selection.size,
+                            canShowProperties = selection.size in 1..2,
+                            onThisDay = {
+                                val anchor = lastSelected
+                                if (anchor != null) {
+                                    val day = dayOf(anchor.dateMs)
+                                    selection = selection + shown.filter { dayOf(it.dateMs) == day }.map { it.path }
                                 }
-                                selection = selection + visible.filter { dayOf(it.dateMs) == day }.map { it.path }
-                            }
-                        },
-                        onShare = {
-                            val chosen = all.filter { it.path in selection }
-                            if (chosen.size == 1) shareFiles(context, chosen) else shareItems = chosen
-                        },
-                        onTrash = { trashSelected() },
-                        onProperties = { properties = all.filter { it.path in selection }.map { File(it.path) } },
-                        onClear = { selection = emptySet() },
-                    )
-                        }
-                    }
-                NavigationBar {
-                    GalleryPage.entries.forEach { entry ->
-                        NavigationBarItem(
-                            selected = page == entry,
-                            onClick = {
-                                page = entry
-                                albumId = null
-                                selection = emptySet()
                             },
-                            icon = { Icon(painterResource(entry.icon), contentDescription = null) },
-                            label = { Text(entry.label) },
+                            onShare = {
+                                val chosen = all.filter { it.path in selection }
+                                if (chosen.size == 1) shareFiles(context, chosen) else shareItems = chosen
+                            },
+                            onTrash = { trashSelected() },
+                            onProperties = { properties = all.filter { it.path in selection }.map { File(it.path) } },
+                            onClear = { selection = emptySet() },
                         )
                     }
-                }
                 }
             },
         ) { padding ->
             Column(Modifier.padding(padding).fillMaxSize()) {
+                if (search.active && search.indexed < all.size) {
+                    Text(
+                        text = "Reading camera info… ${search.indexed} / ${all.size}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
                 PullToReload(
                     onReload = {
                         rescanFolders(context, Environment.DIRECTORY_DCIM, Environment.DIRECTORY_PICTURES, Environment.DIRECTORY_DOWNLOADS)
@@ -236,17 +264,7 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
                     when {
                         media == null -> Text("Loading…", Modifier.align(Alignment.Center))
                         all.isEmpty() -> EmptyMessage("No images found")
-                        page == GalleryPage.Search ->
-                            GallerySearchPage(
-                                all = all,
-                                columns = columns,
-                                onOpen = { list, index -> viewer = ViewerRequest(list, index) },
-                                selection = selection,
-                                onSelect = { toggle(it) },
-                                onSelectDay = { toggleDay(it) },
-                                onResults = { searchResults = it },
-                            )
-                        page == GalleryPage.Photos ->
+                        !search.active ->
                             PhotosGrid(
                                 items = all,
                                 columns = columns,
@@ -257,30 +275,17 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
                                 onSelect = { toggle(it) },
                                 onSelectDay = { toggleDay(it) },
                             )
-                        openAlbum != null -> Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "‹",
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    modifier = Modifier
-                                        .clickable { albumId = null }
-                                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                                )
-                                Text(openAlbum.name, style = MaterialTheme.typography.titleLarge)
-                            }
+                        search.results.isEmpty() -> EmptyMessage("No matches")
+                        else ->
                             PhotosGrid(
-                                items = openAlbum.items,
+                                items = search.results,
                                 columns = columns,
-                                dynamic = false, // the ratio layout is for the Photos timeline only
-                                onOpen = { viewer = ViewerRequest(openAlbum.items, it) },
-                                scrollKey = "gallery:album:${openAlbum.id}",
-                                modifier = Modifier.weight(1f),
+                                dynamic = dynamic,
+                                onOpen = { viewer = ViewerRequest(search.results, it) },
                                 selection = selection,
                                 onSelect = { toggle(it) },
                                 onSelectDay = { toggleDay(it) },
                             )
-                        }
-                        else -> AlbumsGrid(albums, onOpen = { albumId = it.id })
                     }
                 }
             }
@@ -292,6 +297,7 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
                 startIndex = request.index,
                 onClose = { viewer = null },
                 onEdit = { context.launchAppWithPath("workspace", it.path) },
+                onTrash = { trashViewed(it) },
             )
         }
 

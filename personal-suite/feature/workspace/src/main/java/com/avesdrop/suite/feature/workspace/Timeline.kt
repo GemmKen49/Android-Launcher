@@ -1,5 +1,10 @@
 package com.avesdrop.suite.feature.workspace
 
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -82,6 +87,7 @@ internal class TimelineActions(
     val trimEnd: () -> Unit,
     val moveStart: (Long) -> Unit, // a clip is held and dragged to another time
     val moveBy: (Float) -> Unit,
+    val moveScroll: (Float) -> Unit, // held near a side: time runs on under the finger, by that many pixels
     val moveEnd: () -> Unit,
 )
 
@@ -153,6 +159,21 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
     ) {
         val width = with(density) { maxWidth.toPx() }
         val tile = with(density) { rowHeight.toPx() }
+        // Where the finger holding a clip is, across the timeline; null when none is held.
+        var finger by remember { mutableStateOf<Float?>(null) }
+        val wide by rememberUpdatedState(width)
+        val holding = finger != null
+        LaunchedEffect(holding) {
+            if (!holding) return@LaunchedEffect
+            val zone = with(density) { 56.dp.toPx() }
+            val fastest = with(density) { 8.dp.toPx() }
+            while (true) {
+                withFrameNanos { }
+                val at = finger ?: break
+                val speed = edgeScroll(at, wide, zone, fastest)
+                if (speed != 0f) latest.moveScroll(speed)
+            }
+        }
         val start = width / 2f - state.timeMs * pxPerMs // where time 0 is
         fun xOf(ms: Long) = start + ms * pxPerMs
         fun topOf(row: Int) = rowStep * if (open) row else rows - 1 - row // the highest row of the picture comes first
@@ -232,6 +253,7 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                     val from = maxOf(left, -tile)
                     val until = minOf(right - 2f, width + tile)
                     if (until > from) key(clip.id) {
+                        val boxLeft by rememberUpdatedState(from)
                         Box(
                             Modifier
                                 .at(from, topOf(clip.row))
@@ -252,11 +274,21 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                                 .clickable { latest.clip(clip.id) }
                                 .pointerInput(clip.id) {
                                     detectDragGesturesAfterLongPress(
-                                        onDragStart = { latest.moveStart(clip.id) },
-                                        onDragEnd = { latest.moveEnd() },
-                                        onDragCancel = { latest.moveEnd() },
+                                        onDragStart = { point ->
+                                            finger = boxLeft + point.x
+                                            latest.moveStart(clip.id)
+                                        },
+                                        onDragEnd = {
+                                            finger = null
+                                            latest.moveEnd()
+                                        },
+                                        onDragCancel = {
+                                            finger = null
+                                            latest.moveEnd()
+                                        },
                                         onDrag = { change, amount ->
                                             change.consume()
+                                            finger = finger?.plus(amount.x)
                                             latest.moveBy(amount.x)
                                         },
                                     )

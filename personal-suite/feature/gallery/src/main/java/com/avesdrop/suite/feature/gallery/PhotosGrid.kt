@@ -4,7 +4,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,7 +25,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,9 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.avesdrop.suite.core.prefs.LocalAppearance
 import java.time.Instant
@@ -47,10 +43,6 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import com.avesdrop.suite.core.design.rememberKeptListState
 import com.avesdrop.suite.core.design.rememberKeptGridState
-
-internal data class Album(val id: Long, val name: String, val items: List<MediaItem>) {
-    val cover: MediaItem get() = items.first()
-}
 
 private fun dayTitle(ms: Long, today: LocalDate, formatter: DateTimeFormatter): String {
     val day = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -241,49 +233,6 @@ private fun DynamicPhotosList(
                             PhotoCell(item, index, selection, onOpen, onSelect, size.fillMaxHeight(), ThumbCache.DYNAMIC_SIZE)
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun AlbumsGrid(albums: List<Album>, onOpen: (Album) -> Unit, modifier: Modifier = Modifier) {
-    LazyVerticalGrid(
-        state = rememberKeptGridState("gallery:albums"),
-        columns = GridCells.Fixed(2),
-        modifier = modifier,
-        contentPadding = PaddingValues(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        items(albums, key = { it.id }) { album ->
-            Box(
-                Modifier
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { onOpen(album) },
-            ) {
-                Thumbnail(album.cover, Modifier.fillMaxSize())
-                Column(
-                    Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
-                        .padding(10.dp),
-                ) {
-                    Text(
-                        text = album.name,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "${album.items.size}",
-                        color = Color.White.copy(alpha = 0.75f),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
                 }
             }
         }

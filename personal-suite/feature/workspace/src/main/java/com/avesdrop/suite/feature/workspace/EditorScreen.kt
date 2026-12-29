@@ -1,5 +1,13 @@
 package com.avesdrop.suite.feature.workspace
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.mutableFloatStateOf
 import android.graphics.Bitmap
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.ImageDecoder
@@ -827,8 +835,19 @@ private fun EditorBody(
 
         // ---- the options of the chosen tool ----
         key(tool) {
+            val panelScroll = rememberScrollState()
+            var panelTop by remember { mutableFloatStateOf(0f) } // where the panel is in the window
+            var panelSize by remember { mutableFloatStateOf(0f) }
             Column(
-                Modifier.fillMaxWidth().height(panelHeight).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .height(panelHeight)
+                    .onGloballyPositioned {
+                        panelTop = it.positionInWindow().y
+                        panelSize = it.size.height.toFloat()
+                    }
+                    .verticalScroll(panelScroll)
+                    .padding(horizontal = 16.dp),
             ) {
                 @Composable
                 fun layerList() {
@@ -850,6 +869,8 @@ private fun EditorBody(
                         onMove = { id, places -> latestOnRecipe(latest.copy(layers = latest.layers.moved(id, places))) },
                         onDelete = { id -> latestOnRecipe(latest.copy(layers = latest.layers.filter { it.id != id })) },
                         onDragging = { gesturing = it },
+                        scroll = panelScroll,
+                        viewport = { panelTop to panelSize },
                     )
                 }
                 when (tool) {
@@ -1120,7 +1141,8 @@ private fun WordsDialog(title: String, initial: String, onConfirm: (String) -> U
 
 /**
  * The layers, the top one first, over the photo at the bottom. The buttons that add one stay above them all. Drag a
- * row by its handle to move it up or down; tap the words of a text to change them.
+ * row by its handle to move it up or down: it stays under the finger, and near the top or bottom of the panel
+ * ([viewport]: its top in the window and its height) the list scrolls along. Tap the words of a text to change them.
  */
 @Composable
 private fun LayerRows(
@@ -1133,7 +1155,47 @@ private fun LayerRows(
     onMove: (Long, Int) -> Unit,
     onDelete: (Long) -> Unit,
     onDragging: (Boolean) -> Unit,
+    scroll: ScrollState,
+    viewport: () -> Pair<Float, Float>,
 ) {
+    val density = LocalDensity.current
+    val step = with(density) { 52.dp.toPx() } // one row and the gap under it
+    var held by remember { mutableStateOf<Long?>(null) }
+    var shift by remember { mutableFloatStateOf(0f) } // how far the held row is from its place
+    var fingerY by remember { mutableFloatStateOf(0f) } // in the window
+    val current by rememberUpdatedState(layers)
+    val move by rememberUpdatedState(onMove)
+    val dragging by rememberUpdatedState(onDragging)
+    val view by rememberUpdatedState(viewport)
+
+    /** Takes the held row [by] pixels further, changing places with its neighbour once it is more than half way. */
+    fun carry(by: Float) {
+        val id = held ?: return
+        val index = current.indexOfFirst { it.id == id }
+        if (index < 0) return
+        // Up on screen is towards the top of the stack, which is the end of the list.
+        val above = current.lastIndex - index
+        var next = (shift + by).coerceIn(-above * step - step / 3f, index * step + step / 3f)
+        val places = (-next / step).roundToInt().coerceIn(-index, above)
+        if (places != 0) {
+            move(id, places)
+            next += places * step
+        }
+        shift = next
+    }
+
+    LaunchedEffect(held) {
+        if (held == null) return@LaunchedEffect
+        val zone = with(density) { 48.dp.toPx() }
+        val fastest = with(density) { 7.dp.toPx() }
+        while (true) {
+            withFrameNanos { }
+            val (top, height) = view()
+            val speed = edgeScroll(fingerY - top, height, zone, fastest)
+            if (speed != 0f) carry(scroll.scrollBy(speed))
+        }
+    }
+
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = onAddDrawing) { Text("+ Add layer") }
@@ -1141,13 +1203,18 @@ private fun LayerRows(
         }
         layers.asReversed().forEach { layer ->
             key(layer.id) {
-                val move by rememberUpdatedState(onMove)
-                val dragging by rememberUpdatedState(onDragging)
+                val lifted = held == layer.id
+                var handleY by remember { mutableFloatStateOf(0f) }
                 val shape = RoundedCornerShape(8.dp)
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .height(48.dp)
+                        .zIndex(if (lifted) 1f else 0f)
+                        .graphicsLayer {
+                            translationY = if (lifted) shift else 0f
+                            shadowElevation = if (lifted) 8.dp.toPx() else 0f
+                        }
                         .clip(shape)
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .border(2.dp, if (layer.id == selected) MaterialTheme.colorScheme.primary else Color.Transparent, shape)
@@ -1169,26 +1236,31 @@ private fun LayerRows(
                         Icon(painterResource(CoreR.drawable.ic_s_delete), contentDescription = "Delete layer")
                     }
                     Box(
-                        Modifier.size(48.dp).pointerInput(layer.id) {
-                            val step = 52.dp.toPx()
-                            var travelled = 0f
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    travelled = 0f
-                                    dragging(true)
-                                },
-                                onDragEnd = { dragging(false) },
-                                onDragCancel = { dragging(false) },
-                            ) { change, amount ->
-                                change.consume()
-                                travelled += amount
-                                if (abs(travelled) >= step) {
-                                    // Up on screen is towards the top of the stack.
-                                    move(layer.id, if (travelled < 0) 1 else -1)
-                                    travelled = 0f
+                        Modifier
+                            .size(48.dp)
+                            .onGloballyPositioned { handleY = it.positionInWindow().y }
+                            .pointerInput(layer.id) {
+                                detectVerticalDragGestures(
+                                    onDragStart = { point ->
+                                        shift = 0f
+                                        fingerY = handleY + point.y
+                                        held = layer.id
+                                        dragging(true)
+                                    },
+                                    onDragEnd = {
+                                        held = null
+                                        dragging(false)
+                                    },
+                                    onDragCancel = {
+                                        held = null
+                                        dragging(false)
+                                    },
+                                ) { change, amount ->
+                                    change.consume()
+                                    fingerY += amount
+                                    carry(amount)
                                 }
-                            }
-                        },
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(painterResource(R.drawable.ic_ws_drag), contentDescription = "Drag to move")

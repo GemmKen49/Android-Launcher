@@ -1067,13 +1067,29 @@ internal fun EditorPage(
                         moving = Move(id, 0f)
                     },
                     moveBy = { dx -> moving?.let { moving = it.copy(px = it.px + dx) } },
+                    moveScroll = { px ->
+                        moving?.let { held ->
+                            val clip = clips.firstOrNull { it.id == held.id }
+                            if (clip != null) {
+                                // The end of the timeline moves along with a clip dragged past it.
+                                val end = moved(clips, held.copy(px = held.px + px), pxPerMs, snapPx).totalMs()
+                                val next = (timeMs + (px / pxPerMs).toLong()).coerceIn(0L, maxOf(timeMs, end))
+                                val step = (next - timeMs) * pxPerMs
+                                if (step != 0f) {
+                                    timeMs = next
+                                    // Never further back than the start, so it follows at once on the way out again.
+                                    moving = held.copy(px = (held.px + step).coerceAtLeast(-clip.atMs * pxPerMs))
+                                }
+                            }
+                        }
+                    },
                     moveEnd = {
                         val held = moving
                         moving = null
                         if (held != null) {
                             val list = decodeProject(json).clips
                             val new = moved(list, held, pxPerMs, snapPx)
-                            if (new != list) commit(new)
+                            if (new != list) commit(new) else setTime(timeMs)
                         }
                     },
                 ),
