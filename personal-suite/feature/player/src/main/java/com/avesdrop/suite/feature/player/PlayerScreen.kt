@@ -243,7 +243,18 @@ private fun LibraryContent(
     }
 
     addTo?.let { paths -> AddToPlaylistDialog(store, paths) { addTo = null } }
-    properties?.let { files -> PropertiesScreen(files) { properties = null } }
+    properties?.let { files ->
+        PropertiesScreen(
+            files,
+            onChanged = { old, now ->
+                if (old.path != now.path) {
+                    store.replacePath(old.path, now.path)
+                    WatchStore.replacePath(context, old.path, now.path)
+                }
+                reloadTick++
+            },
+        ) { properties = null }
+    }
 }
 
 @Composable

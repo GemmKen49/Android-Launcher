@@ -60,6 +60,14 @@ internal object WatchStore {
         save(context)
     }
 
+    /** After one video was renamed: its progress follows it. */
+    fun replacePath(context: Context, oldPath: String, newPath: String) {
+        ensureLoaded(context)
+        val entry = entries.remove(oldPath) ?: return
+        entries[newPath] = entry
+        save(context)
+    }
+
     /** After a folder was renamed: the progress of the videos in it follows them. */
     fun replacePrefix(context: Context, oldPrefix: String, newPrefix: String) {
         ensureLoaded(context)

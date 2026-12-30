@@ -1,5 +1,6 @@
 package com.avesdrop.suite.core.media
 
+import android.media.MediaExtractor
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
@@ -18,10 +19,15 @@ internal fun canWriteExif(file: File): Boolean = when (file.extension.lowercase(
     else -> false
 }
 
-/** Saves [value] as the [field] of [file] and returns where the file is now. Blocking; throws when it can't. */
-internal fun saveDetail(file: File, field: EditField, value: String): File {
+/**
+ * Saves [value] as the [field] of [file] and returns where the file is now. For [EditField.Cover] the picture is
+ * [cover], null removing it. Blocking; throws when it can't.
+ */
+internal fun saveDetail(file: File, field: EditField, value: String, cover: ByteArray? = null): File {
     val typed = value.trim()
-    require(valueProblem(field, typed) == null)
+    // Music and video files keep their details as tags; the fields of the same name in a photo are EXIF ones.
+    val kind = tagKindOf(file.name)
+    require(valueProblem(field, typed, photo = kind == null) == null)
     check(file.isFile) { "The file is gone" }
     return when (field) {
         EditField.Name -> renamed(file, typed)
@@ -30,7 +36,11 @@ internal fun saveDetail(file: File, field: EditField, value: String): File {
             file
         }
         else -> {
-            rewriteExif(file) { it.change(field, typed) }
+            if (kind != null && field in kind.fields) {
+                rewriteTags(file, field, typed, cover)
+            } else {
+                rewriteExif(file) { it.change(field, typed) }
+            }
             file
         }
     }
@@ -63,7 +73,7 @@ private fun ExifInterface.change(field: EditField, value: String) {
             setAttribute(ExifInterface.TAG_GPS_LONGITUDE, exifDegrees(place.second))
             setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF, if (place.second < 0) "W" else "E")
         }
-        EditField.Name, EditField.Modified -> Unit
+        else -> Unit // the file's own name and date, and the tags of music and videos
     }
 }
 
@@ -84,6 +94,43 @@ private fun rewriteExif(file: File, change: (ExifInterface) -> Unit) {
         file.setLastModified(modified + 1000)
     } finally {
         copy.delete()
+    }
+}
+
+private const val SPARE_BYTES = 8L * 1024 * 1024
+
+/** As [rewriteExif], for the tags of music and videos: the whole file is written again next to the original. */
+private fun rewriteTags(file: File, field: EditField, value: String, cover: ByteArray?) {
+    val modified = file.lastModified()
+    val folder = requireNotNull(file.parentFile)
+    check(folder.usableSpace > file.length() + (cover?.size ?: 0) + SPARE_BYTES) { "Not enough free space to make the changed copy" }
+    // The same extension, because that is how the kind of file is told.
+    val copy = File(folder, ".edit_${System.nanoTime()}.${file.extension}")
+    try {
+        writeTags(file, copy, field, value, cover)
+        val written = readTags(copy)
+        val kept = if (field == EditField.Cover) written.cover != null else field in written.values
+        val wanted = if (field == EditField.Cover) cover != null else value.isNotEmpty()
+        check(kept == wanted) { "The changed copy doesn't have the new value" }
+        val tracks = trackCount(file)
+        check(tracks == 0 || trackCount(copy) == tracks) { "The changed copy can't be played" }
+        check(copy.renameTo(file)) { "Couldn't replace the original" }
+        file.setLastModified(modified + 1000)
+    } finally {
+        copy.delete()
+    }
+}
+
+/** How many streams of sound and picture Android finds in [file]; 0 when it can't read it at all. */
+private fun trackCount(file: File): Int {
+    val extractor = MediaExtractor()
+    return try {
+        extractor.setDataSource(file.absolutePath)
+        extractor.trackCount
+    } catch (e: Exception) {
+        0
+    } finally {
+        extractor.release()
     }
 }
 

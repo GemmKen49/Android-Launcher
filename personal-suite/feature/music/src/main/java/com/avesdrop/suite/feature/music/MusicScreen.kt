@@ -171,7 +171,7 @@ private fun MusicShell(
     val controller = rememberMusicController()
     val snapshot = rememberSnapshot(controller)
     var reloadTick by remember { mutableIntStateOf(0) }
-    val songs by produceState<List<Song>?>(null, resumeTick, reloadTick) { value = withContext(Dispatchers.IO) { loadSongs(context) } }
+    val songs by produceState<List<Song>?>(null, resumeTick, reloadTick, libraryVersion.intValue) { value = withContext(Dispatchers.IO) { loadSongs(context) } }
     val byPath = remember(songs) { songs.orEmpty().associateBy { it.path } }
     val store = remember { PlaylistStore.get(context, "music") }
     var nav by rememberSaveable { mutableStateOf(MusicNav.Songs) }

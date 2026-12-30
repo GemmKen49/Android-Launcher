@@ -293,7 +293,9 @@ internal fun NowPlayingScreen(
     }
 
     addTo?.let { paths -> AddToPlaylistDialog(store, paths) { addTo = null } }
-    properties?.let { files -> PropertiesScreen(files) { properties = null } }
+    properties?.let { files ->
+        PropertiesScreen(files, onChanged = { old, now -> musicFileChanged(context, old, now) }) { properties = null }
+    }
 }
 
 private fun nextRepeat(mode: Int): Int = when (mode) {

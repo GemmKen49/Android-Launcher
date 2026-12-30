@@ -9,7 +9,10 @@ import kotlin.math.roundToLong
 // What may be typed for an editable detail, and how it is written down. Plain Kotlin.
 
 /** A detail that can be changed from the details screen. */
-enum class EditField { Name, Modified, Taken, Description, Artist, Copyright, Make, Model, Location }
+enum class EditField {
+    Name, Modified, Taken, Description, Artist, Copyright, Make, Model, Location,
+    Title, Album, AlbumArtist, Year, Genre, Track, Cover, Date,
+}
 
 internal const val DATE_PATTERN = "yyyy-MM-dd HH:mm:ss"
 private val DATE_SHAPE = Regex("""\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?""")
@@ -57,8 +60,10 @@ internal fun exifDegrees(value: Double): String {
 
 private const val MAX_NAME_BYTES = 255
 
-/** What is wrong with [value] for [field], or null when it can be saved. */
-internal fun valueProblem(field: EditField, value: String): String? {
+private val TRACK_SHAPE = Regex("""\d{1,4}(/\d{1,4})?""")
+
+/** What is wrong with [value] for [field], or null when it can be saved. [photo] for the fields inside a picture. */
+internal fun valueProblem(field: EditField, value: String, photo: Boolean = false): String? {
     val typed = value.trim()
     return when (field) {
         EditField.Name -> when {
@@ -71,8 +76,17 @@ internal fun valueProblem(field: EditField, value: String): String? {
         EditField.Taken -> if (typed.isNotEmpty() && parseDate(typed) == null) "Write it as $DATE_PATTERN" else null
         EditField.Location ->
             if (typed.isNotEmpty() && parseLocation(typed) == null) "Write it as latitude, longitude, such as 3.1390, 101.6869" else null
-        // EXIF text is ASCII: anything else would be saved as question marks.
-        EditField.Description, EditField.Artist, EditField.Copyright, EditField.Make, EditField.Model ->
-            if (typed.any { it != '\n' && it !in ' '..'~' }) "Only English letters, digits and punctuation can be saved here" else null
+        EditField.Year -> if (typed.isNotEmpty() && !(typed.length == 4 && typed.all { it in '0'..'9' })) "Write a year like 2026" else null
+        EditField.Track -> if (typed.isNotEmpty() && !TRACK_SHAPE.matches(typed)) "Write a number, such as 3 or 3/12" else null
+        EditField.Date -> if (typed.isNotEmpty() && parseDate(typed) == null) "Write it as $DATE_PATTERN" else null
+        EditField.Cover -> null
+        EditField.Description, EditField.Artist, EditField.Copyright, EditField.Make, EditField.Model,
+        EditField.Title, EditField.Album, EditField.AlbumArtist, EditField.Genre,
+        -> when {
+            typed.any { it < ' ' && it != '\n' } -> "That has characters that can't be saved"
+            // EXIF text is ASCII: anything else would be saved as question marks.
+            photo && typed.any { it != '\n' && it !in ' '..'~' } -> "Only English letters, digits and punctuation can be saved here"
+            else -> null
+        }
     }
 }

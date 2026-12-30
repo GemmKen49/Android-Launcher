@@ -54,7 +54,13 @@ import java.util.Date
 import kotlin.math.roundToInt
 
 /** One line of details. With [edit] it can be changed, [typed] being what the field for that starts with. */
-data class DetailRow(val label: String, val value: String, val edit: EditField? = null, val typed: String = "")
+data class DetailRow(
+    val label: String,
+    val value: String,
+    val edit: EditField? = null,
+    val typed: String = "",
+    val picture: ByteArray? = null, // the cover art as it is now
+)
 
 data class DetailSection(val title: String, val rows: List<DetailRow>)
 
@@ -83,6 +89,36 @@ private fun MutableList<DetailRow>.field(label: String, value: String?, field: E
     if (!editable) return add(label, value)
     val text = value?.trim().orEmpty()
     add(DetailRow(label, text.ifEmpty { "Not set" }, field, typed ?: text))
+}
+
+private fun tagLabel(field: EditField): String = when (field) {
+    EditField.AlbumArtist -> "Album artist"
+    EditField.Track -> "Track number"
+    EditField.Cover -> "Cover art"
+    EditField.Location -> "Position" // "Location" is the folder the file is in
+    else -> field.name
+}
+
+/** The tags inside a music or video file, or null when it has none that can be read. */
+private fun tagSection(context: Context, file: File, editable: Boolean): DetailSection? {
+    val kind = tagKindOf(file.name) ?: return null
+    if (!file.isFile) return null
+    val tags = runCatching { readTags(file) }.getOrNull() ?: return null
+    val rows = mutableListOf<DetailRow>()
+    for (field in kind.fields) {
+        if (field != EditField.Cover) {
+            rows.field(tagLabel(field), tags.values[field], field, editable)
+            continue
+        }
+        val cover = tags.cover
+        val size = cover?.let { Formatter.formatShortFileSize(context, it.size.toLong()) }
+        if (editable) {
+            rows.add(DetailRow(tagLabel(field), size ?: "Not set", field, picture = cover))
+        } else {
+            rows.add(tagLabel(field), size)
+        }
+    }
+    return if (rows.isEmpty()) null else DetailSection("Tags", rows)
 }
 
 private fun orientationName(value: Int): String? = when (value) {
@@ -128,6 +164,7 @@ fun loadDetails(context: Context, file: File, editable: Boolean = false): MediaD
     val typedModified = SimpleDateFormat(DATE_PATTERN, Locale.US).format(modified)
     fileRows.field("Modified", dateFormat.format(modified), EditField.Modified, ownFields, typedModified)
     sections += DetailSection("File", fileRows)
+    tagSection(context, file, ownFields)?.let { sections += it }
 
     if (mime?.startsWith("image/") != true) return MediaDetails(sections, null, emptyList())
 
@@ -253,31 +290,41 @@ fun MediaDetailsScreen(file: File, modifier: Modifier = Modifier, onChanged: ((F
         )
     }
 
+    if (saving) {
+        // A big video takes a while; it stays up so the screen isn't closed halfway.
+        AlertDialog(onDismissRequest = {}, title = { Text("Saving…") }, confirmButton = {})
+    }
+
     val row = editing ?: return
     val field = row.edit ?: return
-    EditDetailDialog(
-        row = row,
-        field = field,
-        fileName = file.name,
-        onDismiss = { editing = null },
-        onSave = { value ->
-            editing = null
-            saving = true
-            scope.launch {
-                val saved = withContext(Dispatchers.IO) { runCatching { saveDetail(file, field, value) } }
-                val now = saved.getOrNull()
-                if (now == null) {
-                    val why = saved.exceptionOrNull()?.message ?: "unknown error"
-                    Toast.makeText(context, "Couldn't save: $why", Toast.LENGTH_LONG).show()
-                } else {
-                    rescanFiles(context, listOf(file.path, now.path).distinct())
-                    version++
-                    onChanged?.invoke(now)
-                }
-                saving = false
+    fun save(value: String, cover: ByteArray?) {
+        editing = null
+        saving = true
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) { runCatching { saveDetail(file, field, value, cover) } }
+            val now = saved.getOrNull()
+            if (now == null) {
+                val why = saved.exceptionOrNull()?.message ?: "unknown error"
+                Toast.makeText(context, "Couldn't save: $why", Toast.LENGTH_LONG).show()
+            } else {
+                rescanFiles(context, listOf(file.path, now.path).distinct())
+                version++
+                onChanged?.invoke(now)
             }
-        },
-    )
+            saving = false
+        }
+    }
+    if (field == EditField.Cover) {
+        CoverDialog(row, file.name, onDismiss = { editing = null }, onSave = { save("", it) })
+    } else {
+        EditDetailDialog(
+            row = row,
+            field = field,
+            fileName = file.name,
+            onDismiss = { editing = null },
+            onSave = { save(it, null) },
+        )
+    }
 }
 
 /** Asks for the new value, and then once more before the original file is changed. */
@@ -301,9 +348,12 @@ private fun EditDetailDialog(
         )
         return
     }
-    val problem = valueProblem(field, value)
+    // A photo's own fields are more limited than the tags of the same name in music and videos.
+    val problem = valueProblem(field, value, photo = tagKindOf(fileName) == null)
     val hint = when (field) {
-        EditField.Modified, EditField.Taken -> DATE_PATTERN
+        EditField.Modified, EditField.Taken, EditField.Date -> DATE_PATTERN
+        EditField.Year -> "Such as 2026; empty removes it"
+        EditField.Track -> "Such as 3 or 3/12; empty removes it"
         EditField.Location -> "latitude, longitude; empty removes it"
         EditField.Name -> "Include the extension"
         else -> "Empty removes it"

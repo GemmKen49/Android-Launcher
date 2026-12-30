@@ -115,6 +115,27 @@ internal object QueueManager {
         keeper?.placeNext(item.mediaId)
     }
 
+    /**
+     * The file at [oldPath] was changed or renamed to [newPath]: every queue follows, with [song]'s names when the
+     * library knows it, and the player reads it again if it is in the queue that is loaded.
+     */
+    fun fileChanged(oldPath: String, newPath: String, song: Song?) {
+        val current = player ?: return
+        capture()
+        val board = state.value
+        if (board.queues.none { queue -> queue.tracks.any { it.path == oldPath } }) return
+        val wasPlaying = current.playWhenReady && current.playbackState != Player.STATE_ENDED
+        fun changed(track: Track): Track = when {
+            track.path != oldPath -> track
+            song == null -> track.copy(path = newPath)
+            else -> Track(newPath, song.title, song.artist, song.album)
+        }
+        val inLoaded = board.active.tracks.any { it.path == oldPath }
+        state.value = board.copy(queues = board.queues.map { queue -> queue.copy(tracks = queue.tracks.map(::changed)) })
+        if (inLoaded) load(state.value.active, play = wasPlaying)
+        save()
+    }
+
     private fun load(queue: SavedQueue, play: Boolean) {
         val current = player ?: return
         keeper?.reset()

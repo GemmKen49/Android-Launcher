@@ -39,6 +39,15 @@ internal class Artwork(val image: ImageBitmap, val color: Color)
 private val artCache = LruCache<String, Artwork>(120)
 private val withoutArt = ConcurrentHashMap<String, Boolean>() // songs with no picture, so they are not asked again
 
+// Songs changed in the app: MediaStore may still hold the old thumbnail, so the file itself is asked.
+private val changedHere = ConcurrentHashMap<String, Boolean>()
+
+internal fun forgetArtwork(path: String) {
+    changedHere[path] = true
+    artCache.snapshot().keys.filter { it.substringBeforeLast('#') == path }.forEach { artCache.remove(it) }
+    withoutArt.keys.removeAll { it.substringBeforeLast('#') == path }
+}
+
 private fun decodeSampled(bytes: ByteArray, size: Int): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -49,7 +58,7 @@ private fun decodeSampled(bytes: ByteArray, size: Int): Bitmap? {
 
 /** MediaStore's thumbnail first, then the picture embedded in the file. Blocking. */
 private fun readArtwork(context: Context, path: String, uri: Uri?, size: Int): Bitmap? {
-    if (uri != null) {
+    if (uri != null && changedHere[path] != true) {
         try {
             return context.contentResolver.loadThumbnail(uri, Size(size, size), null)
         } catch (e: Exception) {
@@ -95,7 +104,7 @@ private fun lookupSongUri(context: Context, path: String): Uri? =
 internal fun rememberArtwork(path: String?, uri: Uri?, size: Int): Artwork? {
     val context = LocalContext.current
     val key = path?.let { "$it#$size" }
-    val state = produceState<Artwork?>(key?.let { artCache.get(it) }, key) {
+    val state = produceState<Artwork?>(key?.let { artCache.get(it) }, key, libraryVersion.intValue) {
         // The state lives on when the song changes, so the previous song's picture must be cleared first.
         value = key?.let { artCache.get(it) }
         if (key != null && path != null && value == null && withoutArt[key] != true) {

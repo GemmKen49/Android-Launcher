@@ -112,6 +112,12 @@ class PlaylistStore private constructor(private val file: File) {
             playlist.copy(items = playlist.items.map { if (it.startsWith(oldPrefix)) newPrefix + it.removePrefix(oldPrefix) else it })
         })
 
+    /** After one file was renamed: points every item that was it at its new name. */
+    fun replacePath(oldPath: String, newPath: String) {
+        if (playlists.none { oldPath in it.items }) return
+        commit(playlists.map { playlist -> playlist.copy(items = playlist.items.map { if (it == oldPath) newPath else it }) })
+    }
+
     fun removeAt(id: String, index: Int) =
         commit(playlists.map { playlist ->
             if (playlist.id == id && index in playlist.items.indices) {
