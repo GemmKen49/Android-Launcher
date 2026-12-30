@@ -346,27 +346,15 @@ internal fun EditorPage(
         menu = Menu.Edit
     }
 
-    /** A picture of nothing but [color], which is what a color background is made of. */
-    fun colorPicture(color: Int): File {
-        val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
-        bitmap.eraseColor(color)
-        val file = newDrawingFile()
-        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        bitmap.recycle()
-        return file
-    }
-
     fun addColorBackground(color: Int) {
         val solid = color or (0xFF shl 24)
         scope.launch {
-            val file = withContext(Dispatchers.IO) { runCatching { colorPicture(solid) }.getOrNull() }
+            val file = withContext(Dispatchers.IO) { runCatching { writeColorPicture(solid, newDrawingFile()) }.getOrNull() }
             if (file == null) {
                 toast("Couldn't make that background")
                 return@launch
             }
-            addBackground(
-                Clip(System.nanoTime(), file.path, "Color", IMAGE_MAX_MS, 0L, IMAGE_DEFAULT_MS, kind = ClipKind.Image, fill = solid),
-            )
+            addBackground(colorClip(file, solid))
         }
     }
 
@@ -1235,7 +1223,7 @@ internal fun EditorPage(
                     Tool(ratio.ifEmpty { "Original" }, R.drawable.ic_ws_ratio, selected = project.canvas == null && project.ratio == ratio) {
                         save(decodeProject(json).copy(ratio = ratio, canvasWidth = 0, canvasHeight = 0))
                     }
-                } + Tool("Canvas", R.drawable.ic_ws_canvas, selected = project.canvas != null) { askCanvas = true }
+                }
                 else -> listOfNotNull(
                     // With nothing but sound, Audio has all of it.
                     if (audioOnly) null else Tool("Edit", CoreR.drawable.ic_s_cut, hasClip) { menu = Menu.Edit },
@@ -1248,6 +1236,11 @@ internal fun EditorPage(
                     if (audioOnly) null else Tool("Overlay", R.drawable.ic_ws_overlay) { pickOverlay = true },
                     if (audioOnly) null else Tool("Background", R.drawable.ic_ws_background) { askBackground = true },
                     if (audioOnly) null else Tool("Aspect ratio", R.drawable.ic_ws_ratio, hasClip) { menu = Menu.Ratio },
+                    if (audioOnly) {
+                        null
+                    } else {
+                        Tool("Canvas", R.drawable.ic_ws_canvas, hasClip, selected = project.canvas != null) { askCanvas = true }
+                    },
                     if (audioOnly) {
                         null
                     } else {
@@ -1351,7 +1344,7 @@ internal fun EditorPage(
                 recolor = null
                 val solid = picked or (0xFF shl 24)
                 scope.launch {
-                    val file = withContext(Dispatchers.IO) { runCatching { colorPicture(solid) }.getOrNull() }
+                    val file = withContext(Dispatchers.IO) { runCatching { writeColorPicture(solid, newDrawingFile()) }.getOrNull() }
                     if (file == null) toast("Couldn't change the color") else updateClip(clip.id) { it.copy(path = file.path, fill = solid) }
                 }
             },
@@ -1568,7 +1561,7 @@ internal fun EditorPage(
     }
 
     if (askCanvas) {
-        CanvasDialog(
+        CanvasScreen(
             current = project.canvas ?: shape?.let { outputSize(clips, project.ratio, project.resolution) } ?: FrameSize(1080, 1920),
             custom = project.canvas != null,
             onDismiss = { askCanvas = false },

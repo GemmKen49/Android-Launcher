@@ -1395,7 +1395,7 @@ private fun EditorBody(
     }
     if (askCanvas) {
         val region = recipe.canvasRegion(state.imgW.toFloat(), state.imgH.toFloat())
-        CanvasDialog(
+        CanvasScreen(
             current = FrameSize(
                 (region.width * state.imgW).roundToInt().coerceIn(PHOTO_SIDES.first, PHOTO_SIDES.last),
                 (region.height * state.imgH).roundToInt().coerceIn(PHOTO_SIDES.first, PHOTO_SIDES.last),

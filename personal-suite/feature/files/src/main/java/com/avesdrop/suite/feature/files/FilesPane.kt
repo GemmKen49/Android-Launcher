@@ -455,7 +455,14 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
             onDismiss = { dialog = null },
         )
         is PaneDialog.Properties -> PropertiesDialog(entry = d.entry, onDismiss = { dialog = null })
-        is PaneDialog.Details -> DetailsDialog(file = d.file, onDismiss = { dialog = null })
+        is PaneDialog.Details -> DetailsDialog(
+            file = d.file,
+            onDismiss = { dialog = null },
+            onChanged = { now ->
+                dialog = PaneDialog.Details(now)
+                FileOps.changes.value++
+            },
+        )
         is PaneDialog.Compare -> PropertiesScreen(files = d.files, onClose = { dialog = null })
         is PaneDialog.Archive -> CreateArchiveDialog(
             sources = d.files,
@@ -559,7 +566,7 @@ private fun SearchRow(file: File, base: File, onClick: () -> Unit, onLongClick: 
 
 /** Full-screen details (file info, and for images camera, location and all EXIF tags). Same screen as the Gallery's. */
 @Composable
-private fun DetailsDialog(file: File, onDismiss: () -> Unit) {
+private fun DetailsDialog(file: File, onDismiss: () -> Unit, onChanged: (File) -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.windowInsetsPadding(WindowInsets.systemBars)) {
@@ -579,7 +586,7 @@ private fun DetailsDialog(file: File, onDismiss: () -> Unit) {
                     TextButton(onClick = onDismiss) { Text("Close") }
                 }
                 HorizontalDivider()
-                MediaDetailsScreen(file, Modifier.weight(1f))
+                MediaDetailsScreen(file, Modifier.weight(1f), onChanged = onChanged)
             }
         }
     }

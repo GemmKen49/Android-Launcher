@@ -1,5 +1,10 @@
 package com.avesdrop.suite.feature.workspace
 
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import android.webkit.MimeTypeMap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,6 +51,7 @@ internal fun MediaPickerDialog(
     replacing: Boolean = false, // one file in another's place: [kind] stays of the same sort and a tap picks at once
     single: String? = null, // only one file is wanted, and this is the title
     kinds: List<ClipKind> = emptyList(), // with [single]: the sorts to choose between
+    onColor: ((List<Clip>) -> Unit)? = null, // for a new video: offers a plain color, along with what was picked so far
 ) {
     var picked by remember { mutableStateOf(emptyList<Clip>()) }
     /** A second tap on the same file takes it out again. */
@@ -79,6 +85,13 @@ internal fun MediaPickerDialog(
                 options.filter { !replacing || kind != ClipKind.Audio }.forEach { option ->
                     FilterChip(selected = kind == option, onClick = { onKind(option) }, label = { Text(option.name) })
                 }
+            }
+        }
+        if (onColor != null) {
+            OutlinedButton(onClick = { onColor(picked) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                Icon(painterResource(R.drawable.ic_ws_brush), contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Select colour")
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)) {

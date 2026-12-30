@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.workspace
 
+import android.graphics.Bitmap
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -23,6 +24,19 @@ import java.util.Locale
 
 private fun isImagePath(path: String): Boolean =
     MimeTypeMap.getSingleton().getMimeTypeFromExtension(File(path).extension.lowercase())?.startsWith("image/") == true
+
+/** A picture of nothing but [color], which is what a color clip is made of. */
+internal fun writeColorPicture(color: Int, file: File): File {
+    val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+    bitmap.eraseColor(color)
+    file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    bitmap.recycle()
+    return file
+}
+
+/** Three seconds of one color, [picture] being made of it. */
+internal fun colorClip(picture: File, color: Int): Clip =
+    Clip(System.nanoTime(), picture.path, "Color", IMAGE_MAX_MS, 0L, IMAGE_DEFAULT_MS, kind = ClipKind.Image, fill = color)
 
 /** A new project made from a file sent by another part of the suite, or null when it can't be read. */
 private fun projectFrom(store: ProjectStore, path: String): SavedProject? {
@@ -57,6 +71,8 @@ internal fun WorkspaceScreen(
     var busy by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf<ClipKind?>(null) } // a new video or audio project
     var pickingPhoto by remember { mutableStateOf(false) }
+    // A color is being chosen for a new video; this holds what was picked before asking for it.
+    var coloring by remember { mutableStateOf<List<Clip>?>(null) }
     // A project made from a sent file and not changed yet: closing it again leaves nothing behind.
     var untouched by remember { mutableStateOf<SavedProject?>(null) }
 
@@ -81,7 +97,7 @@ internal fun WorkspaceScreen(
     fun create(make: () -> SavedProject?) {
         scope.launch {
             val project = withContext(Dispatchers.IO) { make() }
-            if (project == null) Toast.makeText(context, "Couldn't read this file", Toast.LENGTH_SHORT).show() else onOpen(project.id)
+            if (project == null) Toast.makeText(context, "Couldn't create the project", Toast.LENGTH_SHORT).show() else onOpen(project.id)
         }
     }
 
@@ -167,6 +183,28 @@ internal fun WorkspaceScreen(
                 create { store.create(projectName(), ProjectKind.Media, new.encode()) }
             },
             onDismiss = { picking = null },
+            onColor = { coloring = it },
+        )
+    }
+
+    coloring?.let { picked ->
+        ColorDialog(
+            initial = 0xFFFFFFFF.toInt(),
+            onPick = { color ->
+                coloring = null
+                picking = null
+                val solid = color or (0xFF shl 24)
+                create {
+                    runCatching {
+                        val picture = writeColorPicture(solid, store.newDrawingFile())
+                        // Behind everything, filling the canvas; anything picked already goes on top of it.
+                        val behind = colorClip(picture, solid).copy(background = true, row = BACKGROUND_ROW)
+                        val started = Project().adding(picked, 0L)
+                        store.create(projectName(), ProjectKind.Media, started.copy(clips = started.clips + behind).encode())
+                    }.getOrNull()
+                }
+            },
+            onDismiss = { coloring = null },
         )
     }
 

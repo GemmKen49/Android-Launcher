@@ -215,6 +215,21 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
         }
     }
 
+    /** A file's details were edited: follow it if it was renamed, and read the list again. */
+    fun changed(old: File, now: File) {
+        if (old.path != now.path) {
+            if (old.path in selection) selection = selection - old.path + now.path
+            viewer?.let { open ->
+                val at = open.items.indexOfFirst { it.path == old.path }
+                if (at >= 0) {
+                    val renamed = open.items[at].copy(path = now.path, name = now.name, uri = Uri.fromFile(now))
+                    viewer = ViewerRequest(open.items.toMutableList().also { it[at] = renamed }, at)
+                }
+            }
+        }
+        reloadTick++
+    }
+
     BackHandler(enabled = viewer == null && query.isNotEmpty()) { query = "" }
     BackHandler(enabled = selection.isNotEmpty() && viewer == null && properties == null) { selection = emptySet() }
 
@@ -299,10 +314,11 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
                 onClose = { viewer = null },
                 onEdit = { context.launchAppWithPath("workspace", it.path) },
                 onTrash = { trashViewed(it) },
+                onChanged = ::changed,
             )
         }
 
-        properties?.let { files -> PropertiesScreen(files = files, onClose = { properties = null }) }
+        properties?.let { files -> PropertiesScreen(files = files, onClose = { properties = null }, onChanged = ::changed) }
 
         if (confirmTrash && selection.isNotEmpty()) {
             val count = selection.size

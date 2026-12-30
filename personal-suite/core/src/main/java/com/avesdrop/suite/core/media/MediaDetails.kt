@@ -1,5 +1,17 @@
 package com.avesdrop.suite.core.media
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.res.painterResource
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Locale
+import com.avesdrop.suite.core.R
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -41,7 +53,8 @@ import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
 
-data class DetailRow(val label: String, val value: String)
+/** One line of details. With [edit] it can be changed, [typed] being what the field for that starts with. */
+data class DetailRow(val label: String, val value: String, val edit: EditField? = null, val typed: String = "")
 
 data class DetailSection(val title: String, val rows: List<DetailRow>)
 
@@ -52,7 +65,7 @@ data class MediaDetails(
     val allTags: List<DetailRow>,
 )
 
-private val exifTagNames: List<String> by lazy {
+internal val exifTagNames: List<String> by lazy {
     ExifInterface::class.java.fields
         .filter { ReflectModifier.isStatic(it.modifiers) && it.name.startsWith("TAG_") && it.type == String::class.java }
         .mapNotNull { it.get(null) as? String }
@@ -63,6 +76,13 @@ private val exifTagNames: List<String> by lazy {
 
 private fun MutableList<DetailRow>.add(label: String, value: String?) {
     if (!value.isNullOrBlank()) add(DetailRow(label, value.trim()))
+}
+
+/** A row for [value], which with [editable] is there even when empty, so that it can be filled in. */
+private fun MutableList<DetailRow>.field(label: String, value: String?, field: EditField, editable: Boolean, typed: String? = null) {
+    if (!editable) return add(label, value)
+    val text = value?.trim().orEmpty()
+    add(DetailRow(label, text.ifEmpty { "Not set" }, field, typed ?: text))
 }
 
 private fun orientationName(value: Int): String? = when (value) {
@@ -87,18 +107,26 @@ private fun speedUnit(reference: String?): String = when (reference) {
 private fun exposureText(seconds: Double): String =
     if (seconds <= 0.0) "" else if (seconds < 1.0) "1/${(1.0 / seconds).roundToInt()} s" else "${"%.1f".format(seconds)} s"
 
-/** Blocking: call off the main thread. Works for any file; image files add image, camera and location sections. */
-fun loadDetails(context: Context, file: File): MediaDetails {
+/**
+ * Blocking: call off the main thread. Works for any file; image files add image, camera and location sections. With
+ * [editable], the rows that can be changed are marked.
+ */
+fun loadDetails(context: Context, file: File, editable: Boolean = false): MediaDetails {
     val sections = mutableListOf<DetailSection>()
     val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
     val dateFormat = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM)
 
+    val ownFields = editable && file.isFile
+    val photoFields = ownFields && canWriteExif(file)
+
     val fileRows = mutableListOf<DetailRow>()
-    fileRows.add("Name", file.name)
+    fileRows.field("Name", file.name, EditField.Name, ownFields)
     fileRows.add("Location", file.parent)
     fileRows.add("Type", mime ?: if (file.isDirectory) "Folder" else null)
     fileRows.add("Size", "${Formatter.formatFileSize(context, file.length())} (${"%,d".format(file.length())} bytes)")
-    fileRows.add("Modified", dateFormat.format(Date(file.lastModified())))
+    val modified = Date(file.lastModified())
+    val typedModified = SimpleDateFormat(DATE_PATTERN, Locale.US).format(modified)
+    fileRows.field("Modified", dateFormat.format(modified), EditField.Modified, ownFields, typedModified)
     sections += DetailSection("File", fileRows)
 
     if (mime?.startsWith("image/") != true) return MediaDetails(sections, null, emptyList())
@@ -119,12 +147,13 @@ fun loadDetails(context: Context, file: File): MediaDetails {
         imageRows.add("Megapixels", "${"%.1f".format(width * height / 1_000_000.0)} MP")
     }
     exif?.let {
-        imageRows.add("Taken", it.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL))
+        val taken = it.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+        imageRows.field("Taken", taken, EditField.Taken, photoFields, taken?.let(::typedDate).orEmpty())
         imageRows.add("Digitized", it.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED))
         imageRows.add("Orientation", orientationName(it.getAttributeInt(ExifInterface.TAG_ORIENTATION, 0)))
-        imageRows.add("Description", it.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION))
-        imageRows.add("Artist", it.getAttribute(ExifInterface.TAG_ARTIST))
-        imageRows.add("Copyright", it.getAttribute(ExifInterface.TAG_COPYRIGHT))
+        imageRows.field("Description", it.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION), EditField.Description, photoFields)
+        imageRows.field("Artist", it.getAttribute(ExifInterface.TAG_ARTIST), EditField.Artist, photoFields)
+        imageRows.field("Copyright", it.getAttribute(ExifInterface.TAG_COPYRIGHT), EditField.Copyright, photoFields)
         if (it.hasThumbnail()) {
             val thumbnail = it.thumbnailBytes
             if (thumbnail != null) {
@@ -140,8 +169,8 @@ fun loadDetails(context: Context, file: File): MediaDetails {
     var latLong: DoubleArray? = null
     if (exif != null) {
         val camera = mutableListOf<DetailRow>()
-        camera.add("Make", exif.getAttribute(ExifInterface.TAG_MAKE))
-        camera.add("Model", exif.getAttribute(ExifInterface.TAG_MODEL))
+        camera.field("Make", exif.getAttribute(ExifInterface.TAG_MAKE), EditField.Make, photoFields)
+        camera.field("Model", exif.getAttribute(ExifInterface.TAG_MODEL), EditField.Model, photoFields)
         camera.add("Lens", exif.getAttribute("LensModel"))
         exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0.0).takeIf { it > 0 }?.let { camera.add("Aperture", "f/${"%.1f".format(it)}") }
         exposureText(exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0)).takeIf { it.isNotEmpty() }?.let { camera.add("Exposure", it) }
@@ -167,8 +196,9 @@ fun loadDetails(context: Context, file: File): MediaDetails {
         latLong?.let { position ->
             val altitude = exif.getAltitude(Double.NaN)
             val location = mutableListOf<DetailRow>()
-            location.add("Latitude", "%.6f".format(position[0]))
-            location.add("Longitude", "%.6f".format(position[1]))
+            val typedPlace = String.format(Locale.US, "%.6f, %.6f", position[0], position[1])
+            location.field("Latitude", "%.6f".format(position[0]), EditField.Location, photoFields, typedPlace)
+            location.field("Longitude", "%.6f".format(position[1]), EditField.Location, photoFields, typedPlace)
             if (!altitude.isNaN()) location.add("Altitude", "${altitude.roundToInt()} m")
             exif.getAttributeDouble("GPSImgDirection", Double.NaN).takeIf { !it.isNaN() }?.let { location.add("Direction", "${it.roundToInt()}°") }
             exif.getAttributeDouble("GPSSpeed", Double.NaN).takeIf { !it.isNaN() }?.let {
@@ -177,6 +207,9 @@ fun loadDetails(context: Context, file: File): MediaDetails {
             location.add("Datum", exif.getAttribute("GPSMapDatum"))
             location.add("GPS date", exif.getAttribute("GPSDateStamp"))
             sections += DetailSection("Location", location)
+        }
+        if (latLong == null && photoFields) {
+            sections += DetailSection("Location", listOf(DetailRow("Position", "Not set", EditField.Location)))
         }
     }
 
@@ -192,23 +225,116 @@ fun loadDetails(context: Context, file: File): MediaDetails {
     return MediaDetails(sections, latLong, allTags)
 }
 
-/** Loads and shows the details of [file]. The same screen is used by the Gallery viewer and the File Manager. */
+/**
+ * Loads and shows the details of [file]. The same screen is used by the Gallery viewer and the File Manager. With
+ * [onChanged], tapping a row that can be changed edits it; that is called with where the file is afterwards.
+ */
 @Composable
-fun MediaDetailsScreen(file: File, modifier: Modifier = Modifier) {
+fun MediaDetailsScreen(file: File, modifier: Modifier = Modifier, onChanged: ((File) -> Unit)? = null) {
     val context = LocalContext.current
-    val details by produceState<MediaDetails?>(null, file.path) {
-        value = withContext(Dispatchers.IO) { loadDetails(context, file) }
+    val scope = rememberCoroutineScope()
+    var version by remember { mutableIntStateOf(0) } // goes up after a change, to read the file again
+    val editable = onChanged != null
+    val details by produceState<MediaDetails?>(null, file.path, version) {
+        value = withContext(Dispatchers.IO) { loadDetails(context, file, editable) }
     }
+    var editing by remember(file.path) { mutableStateOf<DetailRow?>(null) }
+    var saving by remember { mutableStateOf(false) }
     val loaded = details
     if (loaded == null) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Loading…") }
     } else {
-        MediaDetailsContent(loaded, modifier, hashFile = file.takeIf { it.isFile })
+        MediaDetailsContent(
+            loaded,
+            modifier,
+            hashFile = file.takeIf { it.isFile },
+            onEdit = if (editable) { { row: DetailRow -> if (!saving) editing = row } } else null,
+            version = version,
+        )
     }
+
+    val row = editing ?: return
+    val field = row.edit ?: return
+    EditDetailDialog(
+        row = row,
+        field = field,
+        fileName = file.name,
+        onDismiss = { editing = null },
+        onSave = { value ->
+            editing = null
+            saving = true
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) { runCatching { saveDetail(file, field, value) } }
+                val now = saved.getOrNull()
+                if (now == null) {
+                    val why = saved.exceptionOrNull()?.message ?: "unknown error"
+                    Toast.makeText(context, "Couldn't save: $why", Toast.LENGTH_LONG).show()
+                } else {
+                    rescanFiles(context, listOf(file.path, now.path).distinct())
+                    version++
+                    onChanged?.invoke(now)
+                }
+                saving = false
+            }
+        },
+    )
+}
+
+/** Asks for the new value, and then once more before the original file is changed. */
+@Composable
+private fun EditDetailDialog(
+    row: DetailRow,
+    field: EditField,
+    fileName: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var value by remember(row) { mutableStateOf(row.typed) }
+    var sure by remember(row) { mutableStateOf(false) }
+    if (sure) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Change the original file?") },
+            text = { Text("$fileName\n${row.label}: ${value.trim().ifEmpty { "removed" }}") },
+            confirmButton = { TextButton(onClick = { onSave(value) }) { Text("Change") } },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+        return
+    }
+    val problem = valueProblem(field, value)
+    val hint = when (field) {
+        EditField.Modified, EditField.Taken -> DATE_PATTERN
+        EditField.Location -> "latitude, longitude; empty removes it"
+        EditField.Name -> "Include the extension"
+        else -> "Empty removes it"
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (field == EditField.Location) "Location" else row.label) },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                isError = problem != null && value != row.typed,
+                supportingText = { Text(if (problem != null && value != row.typed) problem else hint) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { sure = true }, enabled = problem == null && value.trim() != row.typed.trim()) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
-fun MediaDetailsContent(details: MediaDetails, modifier: Modifier = Modifier, hashFile: File? = null) {
+fun MediaDetailsContent(
+    details: MediaDetails,
+    modifier: Modifier = Modifier,
+    hashFile: File? = null,
+    onEdit: ((DetailRow) -> Unit)? = null,
+    version: Int = 0, // of the file: a new one needs its hash worked out again
+) {
     val context = LocalContext.current
     var showAll by remember { mutableStateOf(false) }
 
@@ -226,11 +352,11 @@ fun MediaDetailsContent(details: MediaDetails, modifier: Modifier = Modifier, ha
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
-            items(section.rows, key = { "${section.title}:${it.label}" }) { DetailLine(it) }
+            items(section.rows, key = { "${section.title}:${it.label}" }) { DetailLine(it, onEdit) }
         }
 
         // SHA-256 is calculated on request: hashing a big file takes a while.
-        if (hashFile != null) item(key = "sha256") { ShaRow(hashFile) }
+        if (hashFile != null) item(key = "sha256:${hashFile.path}:$version") { ShaRow(hashFile) }
 
         details.latLong?.let { position ->
             item(key = "map") {
@@ -250,8 +376,9 @@ fun MediaDetailsContent(details: MediaDetails, modifier: Modifier = Modifier, ha
 }
 
 @Composable
-private fun DetailLine(row: DetailRow) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+private fun DetailLine(row: DetailRow, onEdit: ((DetailRow) -> Unit)? = null) {
+    val edit = if (row.edit != null && onEdit != null) Modifier.clickable { onEdit(row) }.padding(vertical = 4.dp) else Modifier
+    Row(Modifier.fillMaxWidth().then(edit), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             text = row.label,
             style = MaterialTheme.typography.bodySmall,
@@ -259,6 +386,9 @@ private fun DetailLine(row: DetailRow) {
             modifier = Modifier.width(128.dp),
         )
         Text(row.value, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        if (row.edit != null && onEdit != null) {
+            Icon(painterResource(R.drawable.ic_s_edit), contentDescription = "Edit ${row.label}", modifier = Modifier.size(16.dp))
+        }
     }
 }
 

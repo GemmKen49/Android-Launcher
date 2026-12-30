@@ -146,6 +146,7 @@ internal fun Viewer(
     onClose: () -> Unit,
     onEdit: (MediaItem) -> Unit,
     onTrash: (MediaItem) -> Unit,
+    onChanged: (old: File, now: File) -> Unit, // its details were edited, which can rename it
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -221,7 +222,7 @@ internal fun Viewer(
             }
         }
 
-        if (sheetOpen) DetailsSheet(item = current, sheet = sheet)
+        if (sheetOpen) DetailsSheet(item = current, sheet = sheet, onChanged = onChanged)
     }
 
     trashing?.let { item ->
@@ -297,7 +298,7 @@ private fun ViewerButton(icon: Int, label: String, onClick: () -> Unit) {
 
 /** The details sheet: the same screen the File Manager shows. Drag its header down to put it away. */
 @Composable
-private fun BoxScope.DetailsSheet(item: MediaItem, sheet: SheetController) {
+private fun BoxScope.DetailsSheet(item: MediaItem, sheet: SheetController, onChanged: (File, File) -> Unit) {
     val density = LocalDensity.current
     val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
 
@@ -330,7 +331,7 @@ private fun BoxScope.DetailsSheet(item: MediaItem, sheet: SheetController) {
                         .background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)),
                 )
             }
-            MediaDetailsScreen(File(item.path), Modifier.weight(1f))
+            MediaDetailsScreen(File(item.path), Modifier.weight(1f), onChanged = { now -> onChanged(File(item.path), now) })
         }
     }
 }

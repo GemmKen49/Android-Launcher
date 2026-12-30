@@ -47,15 +47,28 @@ import java.io.File
  * Two files: stacked top and bottom, and every row whose value is word-for-word the same in both is highlighted.
  */
 @Composable
-fun PropertiesScreen(files: List<File>, onClose: () -> Unit) {
+fun PropertiesScreen(files: List<File>, onClose: () -> Unit, onChanged: ((File, File) -> Unit)? = null) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.windowInsetsPadding(WindowInsets.systemBars)) {
                 when (files.size) {
                     1 -> {
-                        PropertiesHeader(files[0].name, onClose)
+                        // Where the file is now, when it was renamed here.
+                        var file by remember(files[0].path) { mutableStateOf(files[0]) }
+                        PropertiesHeader(file.name, onClose)
                         HorizontalDivider()
-                        MediaDetailsScreen(files[0], Modifier.weight(1f))
+                        MediaDetailsScreen(
+                            file,
+                            Modifier.weight(1f),
+                            onChanged = if (onChanged == null) {
+                                null
+                            } else {
+                                { now ->
+                                    onChanged(file, now)
+                                    file = now
+                                }
+                            },
+                        )
                     }
                     2 -> CompareBody(files[0], files[1], onClose, Modifier.weight(1f))
                     else -> {
