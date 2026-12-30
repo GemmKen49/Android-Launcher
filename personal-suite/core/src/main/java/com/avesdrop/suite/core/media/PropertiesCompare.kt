@@ -47,7 +47,7 @@ import java.io.File
  * Two files: stacked top and bottom, and every row whose value is word-for-word the same in both is highlighted.
  */
 @Composable
-fun PropertiesScreen(files: List<File>, onClose: () -> Unit, onChanged: ((File, File) -> Unit)? = null) {
+fun PropertiesScreen(files: List<File>, onChanged: ((File, File) -> Unit)? = null, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.windowInsetsPadding(WindowInsets.systemBars)) {
