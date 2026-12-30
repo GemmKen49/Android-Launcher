@@ -285,7 +285,8 @@ internal fun EditorPage(
     // sounds are being worked on it is a sound, and otherwise something seen.
     val soundsFirst = menu == Menu.Audio || clips.isAudioOnly
     val underPlayhead = if (soundsFirst) {
-        clips.filter { it.isSound && it.isShownAt(shownTime(clips, timeMs)) }.minByOrNull { it.row }
+        val heard = clips.played().filter { it.isSound && it.isShownAt(shownTime(clips, timeMs)) }.minByOrNull { it.row }
+        clips.firstOrNull { it.id == heard?.id }
     } else {
         // The background is under everything, so it is only the one meant when nothing else is there.
         val there = clips.played().shownAt(shownTime(clips, timeMs))
@@ -328,7 +329,7 @@ internal fun EditorPage(
 
     /** Puts a picture or video in the background row at the playhead, three seconds of it. */
     fun addBackground(picked: Clip) {
-        if (clips.any { it.entire }) {
+        if (clips.any { it.background && it.entire }) {
             toast("The background already covers the entire video")
             return
         }
@@ -531,7 +532,7 @@ internal fun EditorPage(
     fun draw(existing: Clip? = null) {
         pause()
         if (existing != null) {
-            if (!existing.isShownAt(timeMs)) setTime(existing.atMs)
+            if (!existing.entire && !existing.isShownAt(timeMs)) setTime(existing.atMs)
             drawing = existing
             return
         }
@@ -806,7 +807,9 @@ internal fun EditorPage(
             val withSound = withContext(Dispatchers.IO) {
                 list.filter { it.kind == ClipKind.Video && hasSound(it.path) }.map { it.id }.toSet()
             }
-            val black = if (size == null || gif || list.hasPlainBase()) {
+            // The same test the export itself makes, or it would find the black picture missing.
+            val plain = list.played().hasPlainBase { it.kind == ClipKind.Image && isAnimated(it.path) }
+            val black = if (size == null || gif || plain) {
                 null
             } else {
                 withContext(Dispatchers.IO) { blackPicture(context.cacheDir, size) }
@@ -1009,7 +1012,7 @@ internal fun EditorPage(
                             onSelect = { if (editing == null && panel == null) selectClip(it) },
                             onChange = { changed ->
                                 // What is dragged may be one repeat of a background, so only its place is taken over.
-                                fun placed(clip: Clip) = if (clip.background) {
+                                fun placed(clip: Clip) = if (clip.background || clip.entire) {
                                     clip.copy(x = changed.x, y = changed.y, scale = changed.scale, rotation = changed.rotation)
                                 } else {
                                     changed
@@ -1160,18 +1163,19 @@ internal fun EditorPage(
                 val has = clip != null
                 return listOf(
                     Tool("Add audio", CoreR.drawable.ic_s_add) { pick(sounds = true) },
-                    Tool("Move here", R.drawable.ic_ws_move_here, has) {
+                    Tool("Move here", R.drawable.ic_ws_move_here, has && clip?.entire != true) {
                         clip?.let { commit(clips.movedTo(it.id, timeMs)) }
                         selectedClipId = clip?.id
                     },
-                    Tool("Split", R.drawable.ic_ws_split, has) { split() },
-                    Tool("Cut before", R.drawable.ic_ws_cut_before, has) { cutBefore() },
-                    Tool("Cut after", R.drawable.ic_ws_cut_after, has) { cutAfter() },
+                    Tool("Split", R.drawable.ic_ws_split, has && clip?.entire != true) { split() },
+                    Tool("Cut before", R.drawable.ic_ws_cut_before, has && clip?.entire != true) { cutBefore() },
+                    Tool("Cut after", R.drawable.ic_ws_cut_after, has && clip?.entire != true) { cutAfter() },
+                    Tool("Length", R.drawable.ic_ws_length, has) { askLength = true },
                     Tool("Speed", R.drawable.ic_ws_speed, has) { askSpeed = true },
                     Tool("Volume", R.drawable.ic_ws_volume, has) { askVolume = true },
                     Tool("Fade", R.drawable.ic_ws_fade, has) { askFade = true },
                     Tool("Equaliser", R.drawable.ic_ws_equalizer, has) { clip?.let { edit(it, ItemEdit.Sound) } },
-                    Tool("Duplicate", CoreR.drawable.ic_s_copy, has) { duplicateClip() },
+                    Tool("Duplicate", CoreR.drawable.ic_s_copy, has && clip?.entire != true) { duplicateClip() },
                     Tool("Replace", R.drawable.ic_ws_replace, has) { replacing = clip?.id },
                     Tool("Delete", CoreR.drawable.ic_s_delete, has) { deleteClip() },
                 )
@@ -1194,11 +1198,7 @@ internal fun EditorPage(
                         Tool("Split", R.drawable.ic_ws_split, free) { split() },
                         Tool("Cut before", R.drawable.ic_ws_cut_before, free) { cutBefore() },
                         Tool("Cut after", R.drawable.ic_ws_cut_after, free) { cutAfter() },
-                        if (clip != null && (clip.isStill || clip.background)) {
-                            Tool("Length", R.drawable.ic_ws_length) { askLength = true }
-                        } else {
-                            null
-                        },
+                        Tool("Length", R.drawable.ic_ws_length, has) { askLength = true },
                         if (clip?.isStill == true) null else Tool("Speed", R.drawable.ic_ws_speed, has) { askSpeed = true },
                         Tool("Volume", R.drawable.ic_ws_volume, has && clip?.isStill != true) { askVolume = true },
                         if (video) Tool("Equaliser", R.drawable.ic_ws_equalizer) { clip?.let { edit(it, ItemEdit.Sound) } } else null,
@@ -1398,7 +1398,9 @@ internal fun EditorPage(
             ratio = now.ratio,
             resolution = now.resolution,
             canvas = now.canvas,
-            timeMs = shownTime(clips, timeMs).coerceIn(clip.atMs, maxOf(clip.atMs, clip.endAtMs - 1)),
+            timeMs = shownTime(clips, timeMs).let { now ->
+                if (clip.entire) now else now.coerceIn(clip.atMs, maxOf(clip.atMs, clip.endAtMs - 1))
+            },
             newFile = newDrawingFile,
             onDismiss = { drawing = null },
             onDone = { finishDrawing(clip, it) },
@@ -1428,28 +1430,29 @@ internal fun EditorPage(
         val length = if (current.entire) total else current.timelineMs
         var seconds by remember(current.id) { mutableFloatStateOf(length / 1000f) }
         var entire by remember(current.id) { mutableStateOf(current.entire) }
-        // The row holds one clip at a time, so only a lone one can cover everything.
-        val alone = clips.none { it.background && it.id != current.id }
+        // The background row holds one clip at a time, so there only a lone one can cover everything.
+        val alone = !current.background || clips.none { it.background && it.id != current.id }
         AlertDialog(
             onDismissRequest = { askLength = false },
-            title = { Text(if (current.background) "Length of the background" else "Show this picture for") },
+            title = { Text(if (current.background) "Length of the background" else "Length") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (current.background) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Entire video")
-                                Text(
-                                    when {
-                                        !alone -> "Delete the other backgrounds first"
-                                        current.isStill -> "Lasts as long as the video"
-                                        else -> "Lasts as long as the video, starting over if it is shorter"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            Switch(checked = entire, onCheckedChange = { entire = it }, enabled = alone)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Entire video")
+                            Text(
+                                when {
+                                    !alone -> "Delete the other backgrounds first"
+                                    current.isStill -> "Lasts as long as the video"
+                                    else -> "Lasts as long as the video, starting over if it is shorter"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
+                        Switch(checked = entire, onCheckedChange = { entire = it }, enabled = alone)
+                    }
+                    if (!current.isStill && !entire) {
+                        Text("Cut it shorter with the handles on the timeline.", style = MaterialTheme.typography.bodySmall)
                     }
                     if (current.isStill && !entire) {
                         NumberField("Seconds", seconds, 0.5f..IMAGE_MAX_MS / 1000f, { seconds = it }, step = 0.5f, decimals = 1)
@@ -1460,10 +1463,25 @@ internal fun EditorPage(
                 TextButton(onClick = {
                     askLength = false
                     val typed = (seconds * 10).roundToInt() * 100L
-                    updateClip(current.id) {
-                        val sized = if (it.isStill && !entire) it.copy(startMs = 0L, endMs = typed.coerceIn(MIN_CLIP_MS, IMAGE_MAX_MS)) else it
-                        sized.copy(entire = entire, atMs = if (entire) 0L else sized.atMs)
+                    // Not through updateClip: going to the entire video must not move the other clips about.
+                    val changed = clips.map {
+                        if (it.id != current.id) {
+                            it
+                        } else {
+                            val sized = if (it.isStill && !entire) {
+                                it.copy(startMs = 0L, endMs = typed.coerceIn(MIN_CLIP_MS, IMAGE_MAX_MS))
+                            } else {
+                                it
+                            }
+                            sized.copy(
+                                entire = entire,
+                                atMs = if (entire) 0L else sized.atMs,
+                                transition = if (entire) TRANSITION_NONE else sized.transition,
+                            )
+                        }
                     }
+                    if (changed != clips) commit(changed)
+                    selectClip(current.id)
                 }) { Text("Apply") }
             },
             dismissButton = { TextButton(onClick = { askLength = false }) { Text("Cancel") } },
@@ -1522,7 +1540,9 @@ internal fun EditorPage(
     if (askFade && current?.isSound == true) {
         val selected = current
         // A fade can't be longer than the sound that is heard.
-        val length = clips.heard().firstOrNull { it.clip.id == selected.id }?.lengthMs ?: selected.timelineMs
+        // One for the entire video fades at the start and end of all its repeats together.
+        val length = clips.played().heard().filter { it.clip.id == selected.id }.sumOf { it.lengthMs }
+            .takeIf { it > 0 } ?: selected.timelineMs
         val longest = (min(length, MAX_FADE_MS) / 1000f).coerceAtLeast(0.1f)
         var fadeIn by remember(selected.id) { mutableFloatStateOf(min(selected.fadeInMs / 1000f, longest)) }
         var fadeOut by remember(selected.id) { mutableFloatStateOf(min(selected.fadeOutMs / 1000f, longest)) }

@@ -250,7 +250,7 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
         if (folded) {
             clips.filter { !it.isSound && !it.background }.forEach { clip ->
                 val from = maxOf(xOf(clip.atMs), -tile)
-                val until = minOf(xOf(clip.endAtMs) - 2f, width + tile)
+                val until = minOf(xOf(if (clip.entire) total else clip.endAtMs) - 2f, width + tile)
                 if (until > from) key("seen", clip.id) {
                     Box(
                         Modifier
@@ -272,18 +272,20 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                 }
                 shown.forEach { clip ->
                     val left = xOf(clip.atMs)
-                    val right = xOf(clip.endAtMs)
+                    val right = xOf(if (clip.entire) total else clip.endAtMs)
                     val from = maxOf(left, -tile)
                     val until = minOf(right - 2f, width + tile)
                     if (until > from) key(clip.id) {
                         val boxLeft by rememberUpdatedState(from)
+                        // One for the entire video has no place of its own to be dragged from.
+                        val movable by rememberUpdatedState(!clip.entire)
                         Box(
                             Modifier
                                 .at(from, topOf(clip.row))
                                 .width(with(density) { (until - from).toDp() })
                                 .height(rowHeight)
                                 // A sound that starts after the picture has ended isn't heard.
-                                .alpha(if (clip.isSound && clip.atMs >= total) 0.4f else 1f)
+                                .alpha(if (clip.isSound && !clip.entire && clip.atMs >= total) 0.4f else 1f)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(
                                     if (clip.isSound) {
@@ -295,7 +297,8 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                                     },
                                 )
                                 .clickable { latest.clip(clip.id) }
-                                .pointerInput(clip.id) {
+                                .pointerInput(clip.id, movable) {
+                                    if (!movable) return@pointerInput
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = { point ->
                                             finger = boxLeft + point.x
@@ -318,14 +321,7 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                                 },
                         ) {
                             if (clip.kind == ClipKind.Audio) {
-                                val perPx = clip.speed / pxPerMs
-                                WaveStrip(
-                                    clip.path,
-                                    clip.sourceDurationMs,
-                                    clip.startMs + ((from - left) * perPx).toLong(),
-                                    clip.startMs + ((until - left) * perPx).toLong(),
-                                    Modifier.fillMaxSize().padding(vertical = 6.dp),
-                                )
+                                ClipWave(clip, left, from, until, pxPerMs, 6.dp)
                             } else if (clip.kind == ClipKind.Text) {
                                 Text(
                                     clip.text.replace('\n', ' '),
@@ -339,14 +335,13 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                                 val last = ceil((until - left) / tile).toInt()
                                 for (i in first until last) {
                                     key(i) {
-                                        val inside = ((i + 0.5f) * tile / pxPerMs * clip.speed).toLong()
-                                        val time = if (clip.isStill) 0L else (clip.startMs + inside).coerceAtMost(clip.endMs)
+                                        val time = frameTime(clip, ((i + 0.5f) * tile / pxPerMs * clip.speed).toLong())
                                         Frame(clip.path, time, Modifier.at(left + i * tile - from, 0.dp).size(rowHeight))
                                     }
                                 }
                             }
                             Text(
-                                text = timelineClock(clip.timelineMs) + (if (clip.speed != 1f) "  ${speedLabel(clip.speed)}" else "") +
+                                text = (if (clip.entire) "Entire video" else timelineClock(clip.timelineMs)) + (if (clip.speed != 1f) "  ${speedLabel(clip.speed)}" else "") +
                                     if (clip.isSound) "  ${clip.name}" else "",
                                 fontSize = 10.sp,
                                 color = Color.White,
@@ -362,8 +357,8 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
 
                 // Between two clips of a row, and at the end of the first: the fade there.
                 if (!open) {
-                    val last = shown.filter { it.row == 0 }.maxByOrNull { it.endAtMs }?.id
-                    shown.forEach { clip ->
+                    val last = shown.filter { it.row == 0 && !it.entire }.maxByOrNull { it.endAtMs }?.id
+                    shown.filter { !it.entire }.forEach { clip ->
                         val next = clips.following(clip)
                         val x = xOf(clip.endAtMs)
                         val beside = state.selectedClip == clip.id || state.selectedClip == next?.id // the handles are there
@@ -388,7 +383,7 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                     }
                 }
 
-                shown.firstOrNull { it.id == state.selectedClip }?.let { clip ->
+                shown.firstOrNull { it.id == state.selectedClip && !it.entire }?.let { clip ->
                     handles(clip.id, clip.atMs, clip.endAtMs, topOf(clip.row), rowHeight)
                 }
             }
@@ -442,8 +437,7 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                             val last = ceil((until - left) / side).toInt()
                             for (i in first until last) {
                                 key(i) {
-                                    val inside = ((i + 0.5f) * side / pxPerMs * clip.speed).toLong()
-                                    val time = if (clip.isStill) 0L else (clip.startMs + inside).coerceAtMost(clip.endMs)
+                                    val time = frameTime(clip, ((i + 0.5f) * side / pxPerMs * clip.speed).toLong())
                                     Frame(clip.path, time, Modifier.at(left + i * side - from, 0.dp).size(SOUND_HEIGHT))
                                 }
                             }
@@ -474,7 +468,7 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                 sounds.forEach { clip ->
                     val left = xOf(clip.atMs)
                     val from = maxOf(left, -tile)
-                    val until = minOf(xOf(minOf(clip.endAtMs, total)), width + tile)
+                    val until = minOf(xOf(if (clip.entire) total else minOf(clip.endAtMs, total)), width + tile)
                     if (until > from) key("sound", clip.id) {
                         Box(
                             Modifier
@@ -486,14 +480,7 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
                                 .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
                                 .clickable { latest.sounds() },
                         ) {
-                            val perPx = clip.speed / pxPerMs
-                            WaveStrip(
-                                clip.path,
-                                clip.sourceDurationMs,
-                                clip.startMs + ((from - left) * perPx).toLong(),
-                                clip.startMs + ((until - left) * perPx).toLong(),
-                                Modifier.fillMaxSize().padding(vertical = 4.dp),
-                            )
+                            ClipWave(clip, left, from, until, pxPerMs, 4.dp)
                         }
                     }
                 }
@@ -513,6 +500,57 @@ internal fun Timeline(state: TimelineState, actions: TimelineActions, modifier: 
             contentAlignment = Alignment.Center,
         ) {
             Icon(painterResource(com.avesdrop.suite.core.R.drawable.ic_s_add), contentDescription = "Add", tint = Color.Black)
+        }
+    }
+}
+
+/** Narrower than this, the repeats of a sound are not drawn one by one. */
+private const val MIN_WAVE_REPEAT_PX = 24f
+
+/** The moment of its file a clip shows [inside] milliseconds of the file into its box; a repeating one starts over. */
+private fun frameTime(clip: Clip, inside: Long): Long = when {
+    clip.isStill -> 0L
+    clip.entire -> clip.startMs + inside.coerceAtLeast(0L) % (clip.endMs - clip.startMs).coerceAtLeast(1L)
+    else -> (clip.startMs + inside).coerceAtMost(clip.endMs)
+}
+
+/**
+ * The loudness of a sound's box, which starts at [left] and shows [from]..[until] of the screen. One for the entire
+ * video shows its shape once for every time it plays.
+ */
+@Composable
+private fun ClipWave(clip: Clip, left: Float, from: Float, until: Float, pxPerMs: Float, inset: Dp) {
+    val perPx = clip.speed / pxPerMs
+    val once = clip.timelineMs * pxPerMs
+    if (!clip.entire || once < MIN_WAVE_REPEAT_PX) {
+        WaveStrip(
+            clip.path,
+            clip.sourceDurationMs,
+            clip.startMs + ((from - left) * perPx).toLong(),
+            clip.startMs + ((until - left) * perPx).toLong(),
+            Modifier.fillMaxSize().padding(vertical = inset),
+        )
+        return
+    }
+    val density = LocalDensity.current
+    Box(Modifier.fillMaxSize().padding(vertical = inset)) {
+        for (i in floor((from - left) / once).toInt() until ceil((until - left) / once).toInt()) {
+            val begins = left + i * once
+            val shownFrom = maxOf(from, begins)
+            val shownUntil = minOf(until, begins + once)
+            if (shownUntil <= shownFrom) continue
+            key(i) {
+                WaveStrip(
+                    clip.path,
+                    clip.sourceDurationMs,
+                    clip.startMs + ((shownFrom - begins) * perPx).toLong(),
+                    clip.startMs + ((shownUntil - begins) * perPx).toLong(),
+                    Modifier
+                        .at(shownFrom - from, 0.dp)
+                        .width(with(density) { (shownUntil - shownFrom).toDp() })
+                        .fillMaxHeight(),
+                )
+            }
         }
     }
 }

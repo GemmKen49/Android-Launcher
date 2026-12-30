@@ -148,7 +148,7 @@ internal fun Project.extractingSound(index: Int, id: Long): Project {
     val clip = clips[index]
     val sound = Clip(
         id, clip.path, clip.name, clip.sourceDurationMs, clip.startMs, clip.endMs, volume = clip.volume, kind = ClipKind.Audio,
-        atMs = clip.atMs, row = clips.rowAbove(clip.atMs, clip.timelineMs, sound = true), eq = clip.eq,
+        atMs = clip.atMs, row = clips.rowAbove(clip.atMs, clip.timelineMs, sound = true), eq = clip.eq, entire = clip.entire,
     )
     return copy(clips = clips.toMutableList().also { it[index] = clip.copy(volume = 0f) } + sound)
 }

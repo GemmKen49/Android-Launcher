@@ -64,7 +64,7 @@ internal data class Clip(
     val keyFromMs: Long = 0L, // when the green screen starts, counted from the start of the clip
     val keyToMs: Long = 0L, // and when it stops; 0 is the end
     val background: Boolean = false, // in the row under everything, filling the frame
-    val entire: Boolean = false, // a background that lasts as long as the video, whatever that comes to
+    val entire: Boolean = false, // lasts as long as the video, whatever that comes to
     val fill: Int = 0, // the color of a background that is nothing but one, whose [path] is a picture of it; else 0
 ) {
     /** How long this clip lasts on the timeline (a faster clip is shorter). */
@@ -112,7 +112,7 @@ internal fun frameSize(width: Int, height: Int, shortSide: Int): FrameSize {
 internal data class SimpleCut(val startMs: Long, val endMs: Long, val keepSelection: Boolean)
 
 internal fun List<Clip>.simpleCut(): SimpleCut? {
-    if (!isAudioOnly || any { !isFlat(it.eq) || it.speed != 1f || it.volume != 1f || it.fadeInMs > 0 || it.fadeOutMs > 0 || it.path != first().path }) {
+    if (!isAudioOnly || any { it.entire || !isFlat(it.eq) || it.speed != 1f || it.volume != 1f || it.fadeInMs > 0 || it.fadeOutMs > 0 || it.path != first().path }) {
         return null
     }
     // The pieces must follow each other from the start, in one row.
@@ -130,8 +130,8 @@ internal fun List<Clip>.simpleCut(): SimpleCut? {
 }
 
 /**
- * How long the timeline is: to the end of what is seen, or with nothing to see, to the end of the last sound. A
- * background for the entire video follows that length and doesn't count, unless there is nothing else.
+ * How long the timeline is: to the end of what is seen, or with nothing to see, to the end of the last sound. A clip
+ * for the entire video follows that length and doesn't count, unless there is nothing else.
  */
 internal fun List<Clip>.totalMs(): Long =
     filter { !it.isSound && !it.entire }.maxOfOrNull { it.endAtMs }
