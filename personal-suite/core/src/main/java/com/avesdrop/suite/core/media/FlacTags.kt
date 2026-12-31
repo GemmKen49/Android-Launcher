@@ -109,7 +109,25 @@ internal object FlacTags {
             if (found != null) values[field] = if (field == EditField.Year) found.take(4) else found
         }
         val pictures = layout.blocks.filter { it.type == PICTURE_BLOCK }.mapNotNull(::picture)
-        return Tags(values, (pictures.firstOrNull { it.first == 3 } ?: pictures.firstOrNull())?.second)
+        val cover = (pictures.firstOrNull { it.first == 3 } ?: pictures.firstOrNull())?.second
+        return Tags(values, cover, extras(entries))
+    }
+
+    private fun valuesOf(entries: List<String>, key: String): String? =
+        entries.filter { keyOf(it) == key }.map { it.substringAfter('=', "") }.filter { it.isNotBlank() }
+            .joinToString(" / ").ifEmpty { null }
+
+    private fun extras(entries: List<String>): Map<String, String> {
+        val extras = LinkedHashMap<String, String>()
+        val used = (KEYS.values.flatten() + PICTURE_COMMENT + "COVERART").toMutableSet()
+        for (known in TagKind.Flac.extras) {
+            used += known.vorbis
+            known.vorbis.firstNotNullOfOrNull { valuesOf(entries, it) }?.let { extras[known.name] = it }
+        }
+        entries.filter { '=' in it && keyOf(it) !in used }.distinctBy(::keyOf).forEach { entry ->
+            valuesOf(entries, keyOf(entry))?.let { extras[entry.substringBefore('=')] = it }
+        }
+        return extras
     }
 
     private fun pictureBlock(picture: ByteArray): Block {
@@ -138,7 +156,7 @@ internal object FlacTags {
         return Block(COMMENT_BLOCK, out.toByteArray())
     }
 
-    fun rewrite(file: RandomAccessFile, field: EditField, value: String, cover: ByteArray?): List<Part> {
+    fun rewrite(file: RandomAccessFile, field: EditField, value: String, cover: ByteArray?, name: String): List<Part> {
         val layout = parse(file)
         val old = comments(layout.blocks.firstOrNull { it.type == COMMENT_BLOCK })
         var entries = old.entries
@@ -150,9 +168,15 @@ internal object FlacTags {
             entries = entries.filter { keyOf(it) != PICTURE_COMMENT && keyOf(it) != "COVERART" }
             if (cover != null) added += pictureBlock(cover)
         } else {
-            val keys = requireNotNull(KEYS[field])
+            val keys = if (field == EditField.Extra) {
+                TagKind.Flac.extra(name)?.vorbis ?: listOf(name.uppercase())
+            } else {
+                requireNotNull(KEYS[field])
+            }
             entries = entries.filter { keyOf(it) !in keys }
-            if (value.isNotEmpty()) entries = entries + "${keys.first()}=$value"
+            // One of the user's own fields keeps the capitals it was typed with.
+            val written = if (field == EditField.Extra && TagKind.Flac.extra(name) == null) name else keys.first()
+            if (value.isNotEmpty()) entries = entries + "$written=$value"
         }
         val blocks = kept + commentBlock(Comments(old.vendor, entries)) + added + Block(PADDING_BLOCK, ByteArray(PADDING))
         val out = ByteArrayOutputStream()

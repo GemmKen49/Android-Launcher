@@ -115,6 +115,47 @@ internal object Id3 {
         return decode(data, 1, data[0].toInt()).ifEmpty { null }
     }
 
+    /**
+     * The two halves of a frame holding a name and a text: TXXX, or with [language] a comment or lyrics. The name is
+     * the first half.
+     */
+    private fun pairOf(data: ByteArray, language: Boolean): Pair<String, String>? {
+        val from = if (language) 4 else 1
+        if (data.size < from) return null
+        val encoding = data[0].toInt()
+        val wide = encoding == 1 || encoding == 2
+        var end = from
+        if (wide) {
+            while (end + 1 < data.size && (data[end] != 0.toByte() || data[end + 1] != 0.toByte())) end += 2
+        } else {
+            while (end < data.size && data[end] != 0.toByte()) end++
+        }
+        if (end >= data.size) return null
+        val name = decode(data.copyOfRange(0, end), from, encoding)
+        val text = minOf(data.size, end + if (wide) 2 else 1)
+        return name to decode(data, text, encoding)
+    }
+
+    private fun commentOf(version: Int, frames: List<Frame>, id: String): String? =
+        frames.filter { it.id == id }.mapNotNull { content(version, it) }.mapNotNull { pairOf(it, language = true) }
+            // A comment with a name of its own belongs to some program; the nameless one is the user's.
+            .firstOrNull { id == "USLT" || it.first.isEmpty() }?.second?.ifEmpty { null }
+
+    private fun extrasOf(version: Int, frames: List<Frame>): Map<String, String> {
+        val extras = LinkedHashMap<String, String>()
+        for (known in TagKind.Mp3.extras) {
+            val value = if (known.frame == "COMM" || known.frame == "USLT") {
+                commentOf(version, frames, known.frame)
+            } else {
+                textOf(version, frames, known.frame)
+            }
+            if (value != null) extras[known.name] = value
+        }
+        frames.filter { it.id == "TXXX" }.mapNotNull { content(version, it) }.mapNotNull { pairOf(it, language = false) }
+            .forEach { (name, value) -> if (name.isNotBlank() && value.isNotEmpty()) extras.putIfAbsent(name, value) }
+        return extras
+    }
+
     private fun pictureOf(version: Int, frames: List<Frame>): ByteArray? {
         val pictures = frames.filter { it.id == "APIC" }.mapNotNull { content(version, it) }.mapNotNull { data ->
             var at = 1
@@ -189,7 +230,7 @@ internal object Id3 {
         val year = textOf(tag.version, tag.frames, if (tag.version == 4) "TDRC" else "TYER")
             ?: textOf(tag.version, tag.frames, if (tag.version == 4) "TYER" else "TDRC")
         year?.let { values[EditField.Year] = it.take(4) }
-        return Tags(values, pictureOf(tag.version, tag.frames))
+        return Tags(values, pictureOf(tag.version, tag.frames), extrasOf(tag.version, tag.frames))
     }
 
     private fun textFrame(version: Int, id: String, value: String): Frame {
@@ -202,14 +243,40 @@ internal object Id3 {
         return Frame(id, 0, 0, data)
     }
 
-    private fun commentFrame(version: Int, value: String): Frame {
+    private fun commentFrame(version: Int, value: String, id: String = "COMM"): Frame {
         val data = if (version == 4) {
             byteArrayOf(3) + "eng".toByteArray() + byteArrayOf(0) + value.toByteArray(Charsets.UTF_8)
         } else {
             val mark = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
             byteArrayOf(1) + "eng".toByteArray() + mark + byteArrayOf(0, 0) + mark + value.toByteArray(Charsets.UTF_16LE)
         }
-        return Frame("COMM", 0, 0, data)
+        return Frame(id, 0, 0, data)
+    }
+
+    private fun ownFrame(version: Int, name: String, value: String): Frame {
+        val data = if (version == 4) {
+            byteArrayOf(3) + name.toByteArray(Charsets.UTF_8) + byteArrayOf(0) + value.toByteArray(Charsets.UTF_8)
+        } else {
+            val mark = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+            byteArrayOf(1) + mark + name.toByteArray(Charsets.UTF_16LE) + byteArrayOf(0, 0) + mark + value.toByteArray(Charsets.UTF_16LE)
+        }
+        return Frame("TXXX", 0, 0, data)
+    }
+
+    private fun changeExtra(version: Int, frames: MutableList<Frame>, name: String, value: String) {
+        val known = TagKind.Mp3.extra(name)
+        fun named(frame: Frame) = content(version, frame)?.let { pairOf(it, language = frame.id != "TXXX") }?.first
+        when (known?.frame) {
+            null -> frames.removeAll { it.id == "TXXX" && named(it).equals(name, ignoreCase = true) }
+            "COMM" -> frames.removeAll { it.id == "COMM" && named(it).isNullOrEmpty() }
+            else -> frames.removeAll { it.id == known.frame }
+        }
+        if (value.isEmpty()) return
+        frames += when (known?.frame) {
+            null -> ownFrame(version, name, value)
+            "COMM", "USLT" -> commentFrame(version, value, known.frame)
+            else -> textFrame(version, known.frame, value)
+        }
     }
 
     private fun pictureFrame(picture: ByteArray): Frame {
@@ -219,7 +286,7 @@ internal object Id3 {
         return Frame("APIC", 0, 0, data)
     }
 
-    fun rewrite(file: RandomAccessFile, field: EditField, value: String, cover: ByteArray?): List<Part> {
+    fun rewrite(file: RandomAccessFile, field: EditField, value: String, cover: ByteArray?, name: String): List<Part> {
         val tag = parse(file)
         val audioStart = tag?.end ?: 0L
         checkAudio(file, audioStart)
@@ -230,6 +297,7 @@ internal object Id3 {
             if (id == "COMM") commentFrame(3, text) else textFrame(3, id, text)
         }.toMutableList()
         when (field) {
+            EditField.Extra -> changeExtra(version, frames, name, value)
             EditField.Cover -> {
                 frames.removeAll { it.id == "APIC" }
                 if (cover != null) frames += pictureFrame(cover)

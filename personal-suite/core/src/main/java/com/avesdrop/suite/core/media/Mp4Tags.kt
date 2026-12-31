@@ -148,6 +148,25 @@ internal object Mp4Tags {
         EditField.Location to Names(listOf("\u00A9xyz", "loci"), listOf("location.ISO6709")),
     )
 
+    private const val OWN = "----" // a field stored under a name of its own
+    private const val OWN_MEAN = "com.apple.iTunes"
+
+    /** The name of an own field, or null. */
+    private fun ownName(item: Box): String? {
+        if (item.type != OWN) return null
+        val body = children(item.body).firstOrNull { it.type == "name" }?.body ?: return null
+        return if (body.size > 4) String(body, 4, body.size - 4, Charsets.UTF_8) else null
+    }
+
+    private fun ownItem(name: String, value: String): Box = Box(
+        OWN,
+        box("mean", ByteArray(4) + OWN_MEAN.toByteArray()) + box("name", ByteArray(4) + name.toByteArray(Charsets.UTF_8)) +
+            box("data", bytes(UTF8.toLong(), 4) + ByteArray(4) + value.toByteArray(Charsets.UTF_8)),
+    )
+
+    private fun numberAt(data: ByteArray, at: Int): Int =
+        if (at + 1 < data.size) (data[at].toInt() and 0xFF shl 8) or (data[at + 1].toInt() and 0xFF) else 0
+
     private fun matches(key: String, names: List<String>) =
         names.any { key == it || key == "com.apple.quicktime.$it" }
 
@@ -189,11 +208,14 @@ internal object Mp4Tags {
         val items = HashMap<String, Box>() // from iTunes-style lists
         val direct = HashMap<String, String>() // QuickTime texts right in "udta"
         val keyed = HashMap<String, Box>() // Apple "keys" lists
+        val own = ArrayList<Box>()
         fun collect(meta: Meta) {
             val list = meta.boxes.firstOrNull { it.type == "ilst" } ?: return
             val keys = keyNames(meta)
             children(list.body).forEach { entry ->
-                if (keys.isEmpty()) {
+                if (entry.type == OWN) {
+                    own += entry
+                } else if (keys.isEmpty()) {
                     items[entry.type] = entry
                 } else {
                     keys.getOrNull(itemNumber(entry.type) - 1)?.let { keyed[it] = entry }
@@ -208,8 +230,7 @@ internal object Mp4Tags {
             }
         }
 
-        fun text(field: EditField): String? {
-            val names = NAMES.getValue(field)
+        fun textIn(names: Names): String? {
             names.atoms.forEach { atom ->
                 val found = items[atom]?.let(::dataOf)?.takeIf { it.first == UTF8 }?.let { String(it.second, Charsets.UTF_8) }
                     ?: direct[atom]
@@ -219,16 +240,13 @@ internal object Mp4Tags {
                 ?.takeIf { it.first == UTF8 }?.let { String(it.second, Charsets.UTF_8) }?.takeIf { it.isNotBlank() }
         }
 
+        fun text(field: EditField) = textIn(NAMES.getValue(field))
+
         val values = HashMap<EditField, String>()
         for (field in kind.fields) {
             val value = when (field) {
                 EditField.Cover -> null
-                EditField.Track -> items["trkn"]?.let(::dataOf)?.second?.takeIf { it.size >= 4 }?.let { data ->
-                    fun number(at: Int) = if (at + 1 < data.size) (data[at].toInt() and 0xFF shl 8) or (data[at + 1].toInt() and 0xFF) else 0
-                    val track = number(2)
-                    val total = number(4)
-                    if (track == 0) null else if (total == 0) "$track" else "$track/$total"
-                }
+                EditField.Track -> pairText(items["trkn"])
                 EditField.Year -> text(field)?.take(4)
                 EditField.Date -> {
                     val millis = text(field)?.let(::isoDate) ?: created(moov)
@@ -240,7 +258,33 @@ internal object Mp4Tags {
             if (value != null) values[field] = value
         }
         val cover = items["covr"]?.let(::dataOf)?.second
-        return Tags(values, cover)
+
+        val extras = LinkedHashMap<String, String>()
+        for (known in kind.extras) {
+            val value = when (known.name) {
+                "Disc number" -> pairText(items["disk"])
+                "BPM" -> items["tmpo"]?.let(::dataOf)?.second
+                    ?.fold(0L) { total, byte -> (total shl 8) or (byte.toLong() and 0xFF) }?.takeIf { it > 0 }?.toString()
+                else -> textIn(Names(known.atoms, known.keys))
+            }
+            if (value != null) extras[known.name] = value
+        }
+        for (item in own) {
+            val name = ownName(item) ?: continue
+            // iTunes keeps its own workings here too; they are not for typing over.
+            if (name.startsWith("iTun")) continue
+            val value = dataOf(item)?.takeIf { it.first == UTF8 }?.let { String(it.second, Charsets.UTF_8) }
+            if (!value.isNullOrBlank()) extras.putIfAbsent(kind.extra(name)?.name ?: name, value)
+        }
+        return Tags(values, cover, extras)
+    }
+
+    /** A "number of total" item, as for tracks and discs. */
+    private fun pairText(item: Box?): String? {
+        val data = item?.let(::dataOf)?.second?.takeIf { it.size >= 4 } ?: return null
+        val number = numberAt(data, 2)
+        val total = numberAt(data, 4)
+        return if (number == 0) null else if (total == 0) "$number" else "$number/$total"
     }
 
     /** When "mvhd" says the video was made, or null when it doesn't. */
@@ -284,8 +328,17 @@ internal object Mp4Tags {
         return Meta(ByteArray(4), mutableListOf(Box("hdlr", handler), Box("ilst", ByteArray(0))))
     }
 
-    private fun change(moov: MutableList<Box>, field: EditField, value: String, cover: ByteArray?) {
-        val names = NAMES.getValue(field)
+    private fun change(moov: MutableList<Box>, kind: TagKind, field: EditField, value: String, cover: ByteArray?, name: String) {
+        val known = if (field == EditField.Extra) kind.extra(name) else null
+        val ownField = field == EditField.Extra && known?.atoms.isNullOrEmpty()
+        val names = if (field == EditField.Extra) {
+            Names(known?.atoms.orEmpty(), known?.keys ?: listOf(name))
+        } else {
+            NAMES.getValue(field)
+        }
+        // A field may also be stored by name, by this app or another.
+        val byName = known?.name ?: name.takeIf { field == EditField.Extra }
+        fun same(item: Box) = item.type in names.atoms || (byName != null && ownName(item).equals(byName, ignoreCase = true))
         moov.filter { it.type == "meta" }.forEach { box ->
             val meta = meta(box.body)
             if (dropKeyed(meta, names.keys)) box.body = meta.body()
@@ -330,8 +383,16 @@ internal object Mp4Tags {
                 var list = meta.boxes.firstOrNull { it.type == "ilst" }
                 if (list == null) list = Box("ilst", ByteArray(0)).also { meta.boxes.add(it) }
                 val items = children(list.body)
-                items.removeAll { it.type in names.atoms }
-                if (adding) items.add(newItem(field, value, cover))
+                items.removeAll(::same)
+                if (adding) {
+                    items.add(
+                        when {
+                            field != EditField.Extra -> newItem(field, value, cover)
+                            ownField -> ownItem(known?.name ?: name, value)
+                            else -> extraItem(names.atoms.first(), value)
+                        },
+                    )
+                }
                 list.body = join(items)
                 box.body = meta.body()
             }
@@ -341,6 +402,15 @@ internal object Mp4Tags {
             setCreated(moov, millis)
         }
         userData.body = join(boxes)
+    }
+
+    private fun extraItem(atom: String, value: String): Box = when (atom) {
+        "disk" -> {
+            val numbers = value.split('/').map { it.toInt() }
+            item(atom, 0, ByteArray(2) + bytes(numbers[0].toLong(), 2) + bytes(numbers.getOrElse(1) { 0 }.toLong(), 2))
+        }
+        "tmpo" -> item(atom, 21, bytes(value.toLong(), 2))
+        else -> item(atom, UTF8, value.toByteArray(Charsets.UTF_8))
     }
 
     private fun newItem(field: EditField, value: String, cover: ByteArray?): Box {
@@ -359,10 +429,17 @@ internal object Mp4Tags {
         }
     }
 
-    fun rewrite(file: RandomAccessFile, kind: TagKind, field: EditField, value: String, cover: ByteArray?): List<Part> {
+    fun rewrite(
+        file: RandomAccessFile,
+        kind: TagKind,
+        field: EditField,
+        value: String,
+        cover: ByteArray?,
+        name: String,
+    ): List<Part> {
         val boxes = scan(file)
         val (moov, inner) = moovOf(file, boxes)
-        change(inner, field, value, cover)
+        change(inner, kind, field, value, cover, name)
         val content = join(inner)
         val new = box("moov", content)
 

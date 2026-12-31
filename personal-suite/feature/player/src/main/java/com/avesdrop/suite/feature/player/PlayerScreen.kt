@@ -76,12 +76,15 @@ private fun PlayerShell(onAllTabsClosed: () -> Unit, openRequest: String?, onOpe
         onAllClosed = onAllTabsClosed,
     )
     var nav by rememberSaveable { mutableStateOf(PlayerNav.Videos) }
+    // The one minimized video, as its page; opening another video replaces it.
+    var minimized by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Another part of the suite asked for a video (a double tap in Files): it opens in a new Videos tab.
     LaunchedEffect(openRequest, videoTabs) {
         val path = openRequest ?: return@LaunchedEffect
         val tabs = videoTabs ?: return@LaunchedEffect
         nav = PlayerNav.Videos
+        minimized = null
         tabs.openNewTab(PlayingPage("file", path, path, 0L, true, LibraryPage()).encode())
         onOpenRequestHandled()
     }
@@ -96,14 +99,29 @@ private fun PlayerShell(onAllTabsClosed: () -> Unit, openRequest: String?, onOpe
     Scaffold(
         bottomBar = {
             if (!fullScreen) {
-                NavigationBar {
-                    PlayerNav.entries.forEach { entry ->
-                        NavigationBarItem(
-                            selected = nav == entry,
-                            onClick = { nav = entry },
-                            icon = { Icon(painterResource(entry.icon), contentDescription = null) },
-                            label = { Text(entry.label) },
+                Column {
+                    val waiting = minimized?.let { decodePage(it) as? PlayingPage }
+                    if (nav == PlayerNav.Videos && waiting != null && videoTabs != null && activeTab != null) {
+                        MiniVideoBar(
+                            page = waiting,
+                            onExpand = {
+                                // Back to it in the current tab, which Back will then return to where it is now.
+                                val here = decodePage(activeTab.data) as? LibraryPage ?: waiting.back
+                                videoTabs.update(activeTab.id, waiting.copy(back = here, play = false).encode())
+                                minimized = null
+                            },
+                            onClose = { minimized = null },
                         )
+                    }
+                    NavigationBar {
+                        PlayerNav.entries.forEach { entry ->
+                            NavigationBarItem(
+                                selected = nav == entry,
+                                onClick = { nav = entry },
+                                icon = { Icon(painterResource(entry.icon), contentDescription = null) },
+                                label = { Text(entry.label) },
+                            )
+                        }
                     }
                 }
             }
@@ -113,7 +131,22 @@ private fun PlayerShell(onAllTabsClosed: () -> Unit, openRequest: String?, onOpe
             if (controller != null) {
                 if (!fullScreen) TabStrip(controller = controller, title = { pageTitle(it.data) }, modifier = Modifier.fillMaxWidth())
                 TabbedContent(controller, Modifier.weight(1f)) { tab, focused ->
-                    PlayerTabContent(tab, focused, controller)
+                    PlayerTabContent(
+                        tab = tab,
+                        focused = focused,
+                        controller = controller,
+                        onMinimize = { minimized = it.encode() },
+                        onVideoOpened = { minimized = null },
+                        onRenamed = { old, now ->
+                            val waiting = minimized?.let { decodePage(it) as? PlayingPage }
+                            if (waiting != null) {
+                                minimized = waiting.copy(
+                                    start = if (waiting.start == old) now else waiting.start,
+                                    cur = if (waiting.cur == old) now else waiting.cur,
+                                ).encode()
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -121,7 +154,14 @@ private fun PlayerShell(onAllTabsClosed: () -> Unit, openRequest: String?, onOpe
 }
 
 @Composable
-private fun PlayerTabContent(tab: Tab, focused: Boolean, controller: TabsController) {
+private fun PlayerTabContent(
+    tab: Tab,
+    focused: Boolean,
+    controller: TabsController,
+    onMinimize: (PlayingPage) -> Unit,
+    onVideoOpened: () -> Unit,
+    onRenamed: (String, String) -> Unit,
+) {
     val page = remember(tab.data) { decodePage(tab.data) }
     val context = LocalContext.current
     when (page) {
@@ -129,8 +169,10 @@ private fun PlayerTabContent(tab: Tab, focused: Boolean, controller: TabsControl
             page = page,
             focused = focused,
             onChange = { controller.update(tab.id, it.encode()) },
+            onRenamed = onRenamed,
             onPlay = { src, path ->
                 RecentOpened.record(context, path)
+                if (!src.startsWith("movie:")) onVideoOpened()
                 controller.update(tab.id, PlayingPage(src, path, path, 0L, true, page).encode())
             },
         )
@@ -140,6 +182,10 @@ private fun PlayerTabContent(tab: Tab, focused: Boolean, controller: TabsControl
             insets = !controller.isSplit,
             onUpdate = { controller.update(tab.id, it.encode()) },
             onBack = { controller.update(tab.id, page.back.encode()) },
+            onMinimize = { now ->
+                onMinimize(now)
+                controller.update(tab.id, now.back.encode())
+            },
         )
     }
 }
@@ -158,6 +204,7 @@ private fun LibraryContent(
     page: LibraryPage,
     focused: Boolean,
     onChange: (LibraryPage) -> Unit,
+    onRenamed: (String, String) -> Unit,
     onPlay: (src: String, path: String) -> Unit,
 ) {
     if (page.view == "movies") {
@@ -250,6 +297,7 @@ private fun LibraryContent(
                 if (old.path != now.path) {
                     store.replacePath(old.path, now.path)
                     WatchStore.replacePath(context, old.path, now.path)
+                    onRenamed(old.path, now.path)
                 }
                 reloadTick++
             },

@@ -1,5 +1,8 @@
 package com.avesdrop.suite.core.media
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
@@ -69,6 +72,9 @@ data class MediaDetails(
     val sections: List<DetailSection>,
     val latLong: DoubleArray?,
     val allTags: List<DetailRow>,
+    val addable: List<String> = emptyList(), // fields the file could have and doesn't
+    val custom: Boolean = false, // whether it can also have fields of the user's own
+    val taken: List<String> = emptyList(), // names a new field can't have
 )
 
 internal val exifTagNames: List<String> by lazy {
@@ -118,6 +124,9 @@ private fun tagSection(context: Context, file: File, editable: Boolean): DetailS
             rows.add(tagLabel(field), size)
         }
     }
+    for ((name, value) in tags.extras) {
+        if (editable) rows.add(DetailRow(name, value.trim(), EditField.Extra, value)) else rows.add(name, value)
+    }
     return if (rows.isEmpty()) null else DetailSection("Tags", rows)
 }
 
@@ -164,9 +173,16 @@ fun loadDetails(context: Context, file: File, editable: Boolean = false): MediaD
     val typedModified = SimpleDateFormat(DATE_PATTERN, Locale.US).format(modified)
     fileRows.field("Modified", dateFormat.format(modified), EditField.Modified, ownFields, typedModified)
     sections += DetailSection("File", fileRows)
-    tagSection(context, file, ownFields)?.let { sections += it }
+    val tagged = tagSection(context, file, ownFields)
+    tagged?.let { sections += it }
 
-    if (mime?.startsWith("image/") != true) return MediaDetails(sections, null, emptyList())
+    if (mime?.startsWith("image/") != true) {
+        val kind = tagKindOf(file.name)
+        if (!ownFields || kind == null || tagged == null) return MediaDetails(sections, null, emptyList())
+        val taken = tagged.rows.map { it.label } + kind.fields.map { tagLabel(it) } + "Description".takeIf { kind == TagKind.Video }.orEmpty()
+        val addable = kind.extras.map { it.name }.filter { name -> taken.none { it.equals(name, ignoreCase = true) } }
+        return MediaDetails(sections, null, emptyList(), addable, custom = true, taken = taken)
+    }
 
     val exif = runCatching { ExifInterface(file.absolutePath) }.getOrNull()
 
@@ -178,6 +194,13 @@ fun loadDetails(context: Context, file: File, editable: Boolean = false): MediaD
         width = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
         height = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
     }
+    // The fields a photo can have added that this one doesn't have.
+    val addable = if (photoFields && exif != null) {
+        PHOTO_EXTRAS.keys.filter { exif.getAttribute(PHOTO_EXTRAS.getValue(it)).isNullOrBlank() }
+    } else {
+        emptyList()
+    }
+
     val imageRows = mutableListOf<DetailRow>()
     if (width > 0 && height > 0) {
         imageRows.add("Dimensions", "$width × $height")
@@ -191,6 +214,8 @@ fun loadDetails(context: Context, file: File, editable: Boolean = false): MediaD
         imageRows.field("Description", it.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION), EditField.Description, photoFields)
         imageRows.field("Artist", it.getAttribute(ExifInterface.TAG_ARTIST), EditField.Artist, photoFields)
         imageRows.field("Copyright", it.getAttribute(ExifInterface.TAG_COPYRIGHT), EditField.Copyright, photoFields)
+        val comment = it.getAttribute(ExifInterface.TAG_USER_COMMENT)
+        imageRows.field("User comment", comment, EditField.Extra, photoFields && !comment.isNullOrBlank())
         if (it.hasThumbnail()) {
             val thumbnail = it.thumbnailBytes
             if (thumbnail != null) {
@@ -219,7 +244,8 @@ fun loadDetails(context: Context, file: File, editable: Boolean = false): MediaD
         camera.add("White balance", exif.getAttribute(ExifInterface.TAG_WHITE_BALANCE))
         camera.add("Exposure program", exif.getAttribute(ExifInterface.TAG_EXPOSURE_PROGRAM))
         camera.add("Metering mode", exif.getAttribute(ExifInterface.TAG_METERING_MODE))
-        camera.add("Software", exif.getAttribute(ExifInterface.TAG_SOFTWARE))
+        val software = exif.getAttribute(ExifInterface.TAG_SOFTWARE)
+        camera.field("Software", software, EditField.Extra, photoFields && !software.isNullOrBlank())
         camera.add("Lens make", exif.getAttribute("LensMake"))
         exif.getAttributeDouble("ExposureBiasValue", Double.NaN).takeIf { !it.isNaN() }?.let { camera.add("Exposure bias", "${"%+.1f".format(it)} EV") }
         camera.add("Owner", exif.getAttribute("CameraOwnerName"))
@@ -259,7 +285,7 @@ fun loadDetails(context: Context, file: File, editable: Boolean = false): MediaD
         }
     }.orEmpty()
 
-    return MediaDetails(sections, latLong, allTags)
+    return MediaDetails(sections, latLong, allTags, addable)
 }
 
 /**
@@ -277,6 +303,7 @@ fun MediaDetailsScreen(file: File, modifier: Modifier = Modifier, onChanged: ((F
     }
     var editing by remember(file.path) { mutableStateOf<DetailRow?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var adding by remember(file.path) { mutableStateOf(false) }
     val loaded = details
     if (loaded == null) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Loading…") }
@@ -287,6 +314,20 @@ fun MediaDetailsScreen(file: File, modifier: Modifier = Modifier, onChanged: ((F
             hashFile = file.takeIf { it.isFile },
             onEdit = if (editable) { { row: DetailRow -> if (!saving) editing = row } } else null,
             version = version,
+            onAdd = if (editable && (loaded.custom || loaded.addable.isNotEmpty())) { { if (!saving) adding = true } } else null,
+        )
+    }
+
+    if (adding && loaded != null) {
+        AddFieldDialog(
+            names = loaded.addable,
+            custom = loaded.custom,
+            taken = loaded.taken,
+            onDismiss = { adding = false },
+            onPick = { name ->
+                adding = false
+                editing = DetailRow(name, "", EditField.Extra)
+            },
         )
     }
 
@@ -301,7 +342,7 @@ fun MediaDetailsScreen(file: File, modifier: Modifier = Modifier, onChanged: ((F
         editing = null
         saving = true
         scope.launch {
-            val saved = withContext(Dispatchers.IO) { runCatching { saveDetail(file, field, value, cover) } }
+            val saved = withContext(Dispatchers.IO) { runCatching { saveDetail(file, field, value, cover, row.label) } }
             val now = saved.getOrNull()
             if (now == null) {
                 val why = saved.exceptionOrNull()?.message ?: "unknown error"
@@ -349,7 +390,8 @@ private fun EditDetailDialog(
         return
     }
     // A photo's own fields are more limited than the tags of the same name in music and videos.
-    val problem = valueProblem(field, value, photo = tagKindOf(fileName) == null)
+    val photo = tagKindOf(fileName) == null
+    val problem = if (field == EditField.Extra) extraProblem(row.label, value, photo) else valueProblem(field, value, photo)
     val hint = when (field) {
         EditField.Modified, EditField.Taken, EditField.Date -> DATE_PATTERN
         EditField.Year -> "Such as 2026; empty removes it"
@@ -384,6 +426,7 @@ fun MediaDetailsContent(
     hashFile: File? = null,
     onEdit: ((DetailRow) -> Unit)? = null,
     version: Int = 0, // of the file: a new one needs its hash worked out again
+    onAdd: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var showAll by remember { mutableStateOf(false) }
@@ -405,6 +448,8 @@ fun MediaDetailsContent(
             items(section.rows, key = { "${section.title}:${it.label}" }) { DetailLine(it, onEdit) }
         }
 
+        if (onAdd != null) item(key = "add-field") { OutlinedButton(onClick = onAdd) { Text("Add field") } }
+
         // SHA-256 is calculated on request: hashing a big file takes a while.
         if (hashFile != null) item(key = "sha256:${hashFile.path}:$version") { ShaRow(hashFile) }
 
@@ -423,6 +468,49 @@ fun MediaDetailsContent(
             if (showAll) items(details.allTags, key = { "tag:${it.label}" }) { DetailLine(it) }
         }
     }
+}
+
+/** Which field to add: one of [names], or with [custom] one the user names. */
+@Composable
+private fun AddFieldDialog(
+    names: List<String>,
+    custom: Boolean,
+    taken: List<String>,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    var own by remember { mutableStateOf("") }
+    val problem = fieldNameProblem(own, taken)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add field") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                names.forEach { name -> TextButton(onClick = { onPick(name) }) { Text(name) } }
+                if (custom) {
+                    OutlinedTextField(
+                        value = own,
+                        onValueChange = { own = it },
+                        label = { Text("Your own field") },
+                        singleLine = true,
+                        isError = own.isNotBlank() && problem != null,
+                        supportingText = { if (own.isNotBlank() && problem != null) Text(problem) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (custom) {
+                TextButton(
+                    // A known name typed by hand is that field, not a second one beside it.
+                    onClick = { onPick(names.firstOrNull { it.equals(own.trim(), ignoreCase = true) } ?: own.trim()) },
+                    enabled = problem == null,
+                ) { Text("Next") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

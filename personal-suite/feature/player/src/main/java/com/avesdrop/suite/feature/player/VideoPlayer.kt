@@ -3,23 +3,28 @@
 package com.avesdrop.suite.feature.player
 
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.net.Uri
-import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.C
@@ -28,24 +33,31 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
-import com.avesdrop.suite.core.design.ScreenOrientation
 import com.avesdrop.suite.core.design.SystemBarsHidden
+import com.avesdrop.suite.core.media.MediaDetailsScreen
 import com.avesdrop.suite.core.media.PlaylistStore
-import com.avesdrop.suite.core.prefs.LocalAppearance
 import com.avesdrop.suite.core.media.SUBTITLE_EXTENSIONS
 import com.avesdrop.suite.core.media.findSidecars
+import com.avesdrop.suite.core.media.naturalCompare
 import com.avesdrop.suite.core.media.sidecarLanguage
+import com.avesdrop.suite.core.prefs.LocalAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.avesdrop.suite.core.R as CoreR
 
-/** The videos of a tab's queue as player items, and where to start. */
-private class PreparedQueue(val paths: List<String>, val items: List<MediaItem>, val startIndex: Int)
+/** The videos of a tab's queue as player items, where to start, and what the library knows about them. */
+private class PreparedQueue(
+    val paths: List<String>,
+    val items: List<MediaItem>,
+    val startIndex: Int,
+    val known: Map<String, VideoItem>,
+)
 
 private fun subtitleMime(extension: String): String = when (extension.lowercase()) {
     "srt" -> MimeTypes.APPLICATION_SUBRIP
@@ -76,30 +88,39 @@ private fun buildVideoItem(file: File, listings: MutableMap<File, Array<File>?>)
         .build()
 }
 
-private fun resolveQueue(context: Context, src: String): List<String> = when {
-    src.startsWith("folder:") -> {
-        val folderId = src.removePrefix("folder:")
-        loadVideos(context).filter { it.folderId == folderId }
-            .sortedWith { a, b -> com.avesdrop.suite.core.media.naturalCompare(a.name, b.name) }
-            .map { it.path }
+/** The other videos lying beside [start], for one opened from Files. */
+private fun folderPaths(start: File): List<String> =
+    start.parentFile?.listFiles { file -> file.isFile && file.extension.lowercase() in VIDEO_EXTENSIONS }
+        ?.sortedWith { a, b -> naturalCompare(a.name, b.name) }
+        ?.map { it.path }
+        .orEmpty()
+
+private fun resolveQueue(context: Context, page: PlayingPage, library: List<VideoItem>): List<String> {
+    val src = page.src
+    return when {
+        src.startsWith("folder:") -> {
+            val folderId = src.removePrefix("folder:")
+            library.filter { it.folderId == folderId }.sortedWith { a, b -> naturalCompare(a.name, b.name) }.map { it.path }
+        }
+        src.startsWith("movie:") -> {
+            val rest = src.removePrefix("movie:")
+            movieSectionPaths(File(rest.substringBefore('|')), rest.substringAfter('|', "Episodes"))
+        }
+        src.startsWith("playlist:") ->
+            PlaylistStore.get(context, "video").get(src.removePrefix("playlist:"))?.items.orEmpty().filter { File(it).exists() }
+        else -> folderPaths(File(page.start))
     }
-    src.startsWith("movie:") -> {
-        val rest = src.removePrefix("movie:")
-        movieSectionPaths(File(rest.substringBefore('|')), rest.substringAfter('|', "Episodes"))
-    }
-    src.startsWith("playlist:") ->
-        PlaylistStore.get(context, "video").get(src.removePrefix("playlist:"))?.items.orEmpty().filter { File(it).exists() }
-    else -> emptyList()
 }
 
 /** Blocking: call off the main thread. */
 private fun prepareQueue(context: Context, page: PlayingPage): PreparedQueue {
-    var paths = resolveQueue(context, page.src)
+    val library = loadVideos(context)
+    var paths = resolveQueue(context, page, library)
     val wanted = if (page.cur in paths) page.cur else page.start
-    if (wanted !in paths) paths = listOf(page.start)
+    if (wanted !in paths) paths = listOf(wanted)
     val listings = HashMap<File, Array<File>?>()
     val items = paths.map { buildVideoItem(File(it), listings) }
-    return PreparedQueue(paths, items, paths.indexOf(wanted).coerceAtLeast(0))
+    return PreparedQueue(paths, items, paths.indexOf(wanted).coerceAtLeast(0), library.associateBy { it.path })
 }
 
 private tailrec fun Context.findComponentActivity(): ComponentActivity? = when (this) {
@@ -107,6 +128,9 @@ private tailrec fun Context.findComponentActivity(): ComponentActivity? = when (
     is android.content.ContextWrapper -> baseContext.findComponentActivity()
     else -> null
 }
+
+/** Whether a video can be kept as a bar at the bottom. Films are just closed. */
+internal val PlayingPage.minimizable: Boolean get() = !src.startsWith("movie:")
 
 /**
  * A playing tab: the video, its queue (the folder or playlist it was opened from) and the subtitles paired by name.
@@ -119,25 +143,21 @@ internal fun PlayingContent(
     insets: Boolean,
     onUpdate: (PlayingPage) -> Unit,
     onBack: () -> Unit,
+    onMinimize: (PlayingPage) -> Unit,
 ) {
     val context = LocalContext.current
     val latestPage by rememberUpdatedState(page)
-    val prepared by produceState<PreparedQueue?>(null, page.src, page.start) {
+    var revision by remember { mutableIntStateOf(0) } // goes up when the file that plays was changed
+    val prepared by produceState<PreparedQueue?>(null, page.src, page.start, revision) {
         value = withContext(Dispatchers.IO) { prepareQueue(context, latestPage) }
-    }
-
-    // Set when leaving the player, so closing it doesn't save the playing page over the library page.
-    val leaving = remember { BooleanArray(1) }
-    BackHandler(enabled = focused) {
-        leaving[0] = true
-        onBack()
     }
 
     val queue = prepared
     if (queue == null) {
+        BackHandler(enabled = focused) { if (page.minimizable) onMinimize(page) else onBack() }
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
     } else {
-        VideoSurface(queue, page, insets, leaving, onUpdate, onBack)
+        VideoSurface(queue, page, focused, insets, onUpdate, onBack, onMinimize, onReload = { revision++ })
     }
 }
 
@@ -145,10 +165,12 @@ internal fun PlayingContent(
 private fun VideoSurface(
     queue: PreparedQueue,
     page: PlayingPage,
+    focused: Boolean,
     insets: Boolean,
-    leaving: BooleanArray,
     onUpdate: (PlayingPage) -> Unit,
     onBack: () -> Unit,
+    onMinimize: (PlayingPage) -> Unit,
+    onReload: () -> Unit,
 ) {
     val context = LocalContext.current
     remember { WatchStore.ensureLoaded(context) }
@@ -157,12 +179,9 @@ private fun VideoSurface(
 
     val appearance = LocalAppearance.current
     val player = remember(queue) {
-        ExoPlayer.Builder(context)
-            .setSeekBackIncrementMs(appearance.seekSeconds * 1000L)
-            .setSeekForwardIncrementMs(appearance.seekSeconds * 1000L)
-            .build().also { exo ->
+        ExoPlayer.Builder(context).build().also { exo ->
             // Subtitle files usually have no language tag, so let such tracks be picked. The setting decides
-            // whether they start switched on; the subtitle button in the controls switches them either way.
+            // whether they start switched on; the subtitle button switches them either way.
             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                 .setSelectUndeterminedTextLanguage(true)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !appearance.subtitlesDefaultOn)
@@ -175,19 +194,26 @@ private fun VideoSurface(
         }
     }
 
-    var lastDuration = 0L // of the video playing now, for the progress of the one that just ended
+    // Set when the page is already dealt with, so that closing the player doesn't write it again.
+    val skipSave = remember { BooleanArray(1) }
+    val lastDuration = remember { LongArray(1) } // of the video playing now, for the progress of the one just left
+    var index by remember(player) { mutableIntStateOf(queue.startIndex) }
 
-    fun save() {
+    /** Notes the progress and returns the page as it stands. */
+    fun snapshot(): PlayingPage {
         val current = queue.paths.getOrNull(player.currentMediaItemIndex) ?: latestPage.cur
         val duration = player.duration
-        if (duration > 0) lastDuration = duration
+        if (duration > 0) lastDuration[0] = duration
         WatchStore.record(context, current, player.currentPosition, duration)
-        latestUpdate(latestPage.copy(cur = current, pos = player.currentPosition.coerceAtLeast(0L), play = false))
+        return latestPage.copy(cur = current, pos = player.currentPosition.coerceAtLeast(0L), play = false)
     }
 
+    fun save() = latestUpdate(snapshot())
+
     DisposableEffect(player) {
+        skipSave[0] = false
         onDispose {
-            if (!leaving[0]) save()
+            if (!skipSave[0]) save()
             player.release()
         }
     }
@@ -207,11 +233,18 @@ private fun VideoSurface(
         onDispose { activity?.lifecycle?.removeObserver(observer) }
     }
 
+    /** Back and the button at the top left: a video shrinks to the bar at the bottom, a film closes. */
+    fun leave() {
+        player.pause()
+        val now = snapshot()
+        skipSave[0] = true
+        if (now.minimizable) onMinimize(now) else onBack()
+    }
+    BackHandler(enabled = focused) { leave() }
+
     var error by remember(player) { mutableStateOf<String?>(null) }
-    var title by remember(player) { mutableStateOf(File(queue.paths[queue.startIndex]).name) }
-    // Screen turning: a video fits itself (if the setting is on) until Rotate is pressed.
-    var autoLandscape by remember(player) { mutableStateOf<Boolean?>(null) }
-    var manualLandscape by remember(player) { mutableStateOf<Boolean?>(null) }
+    var wide by remember(player) { mutableStateOf(false) }
+    var tracks by remember(player) { mutableStateOf(Tracks.EMPTY) }
     // The screen stays on while a video is playing or buffering, and may sleep when it is paused or over.
     var keepAwake by remember(player) { mutableStateOf(false) }
     DisposableEffect(player) {
@@ -221,8 +254,12 @@ private fun VideoSurface(
                     (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY)
             }
 
+            override fun onTracksChanged(changed: Tracks) {
+                tracks = changed
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                title = File(mediaItem?.mediaId ?: "").name
+                index = player.currentMediaItemIndex
                 error = null
                 // Moving to another video (next, previous, or the next one starting) continues where that one was left.
                 val id = mediaItem?.mediaId
@@ -240,7 +277,7 @@ private fun VideoSurface(
                     if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                         WatchStore.markWatched(context, leftPath)
                     } else {
-                        WatchStore.record(context, leftPath, oldPosition.positionMs, lastDuration)
+                        WatchStore.record(context, leftPath, oldPosition.positionMs, lastDuration[0])
                     }
                 }
             }
@@ -256,7 +293,7 @@ private fun VideoSurface(
                     val turned = videoSize.unappliedRotationDegrees % 180 != 0
                     val width = if (turned) videoSize.height else videoSize.width
                     val height = if (turned) videoSize.width else videoSize.height
-                    autoLandscape = width > height
+                    wide = width > height
                 }
             }
 
@@ -268,105 +305,168 @@ private fun VideoSurface(
         onDispose { player.removeListener(listener) }
     }
 
-    // The video starts focused: no controls until the screen is tapped.
-    var barVisible by remember { mutableStateOf(false) }
-    var showInfo by remember { mutableStateOf(false) }
-    var menuOpen by remember { mutableStateOf(false) }
-    var infoRequest by remember { mutableStateOf<PlayRequest?>(null) }
-    val white = ButtonDefaults.textButtonColors(contentColor = Color.White)
-    val many = queue.paths.size > 1
-    val landscape = manualLandscape ?: (appearance.videoAutoRotate && autoLandscape == true)
+    // Filling the screen and turning it.
+    var rotation by remember { mutableStateOf(Rotation.load(context)) }
+    var fill by rememberSaveable { mutableStateOf(false) }
+    var upright by rememberSaveable { mutableStateOf(false) } // the phone is sideways, but the page was asked for
+    val sideways = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val full = insets && (fill || (rotation == Rotation.Phone && sideways && !upright))
+    val controls = remember { mutableStateOf(false) } // the video starts with nothing over it
+    var infoOpen by rememberSaveable { mutableStateOf(false) }
+    var mediaInfo by remember { mutableStateOf<PlayRequest?>(null) }
+
     if (insets) {
         // Only when the player fills the window; in split view the window stays as it is.
-        ScreenOrientation(landscape)
-        SystemBarsHidden(appearance.viewerImmersive && !barVisible)
+        RequestOrientation(
+            when {
+                rotation == Rotation.Phone && !upright -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                !fill -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                rotation == Rotation.Video ->
+                    if (wide && appearance.videoAutoRotate) {
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    } else {
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    }
+                else -> rotation.screen
+            },
+        )
+        SystemBarsHidden(full && appearance.viewerImmersive && !controls.value)
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    setShowNextButton(many)
-                    setShowPreviousButton(many)
-                    setShowSubtitleButton(true)
-                    controllerAutoShow = false
-                    hideController()
-                    // The explicit type picks this overload (a bare lambda would be ambiguous with the deprecated one).
-                    setControllerVisibilityListener(
-                        PlayerView.ControllerVisibilityListener { visibility -> barVisible = visibility == View.VISIBLE },
-                    )
+    val path = queue.paths.getOrNull(index) ?: page.cur
+    val title = File(path).nameWithoutExtension
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(if (full) Color.Black else MaterialTheme.colorScheme.surface)
+            .then(if (insets && !full) Modifier.windowInsetsPadding(WindowInsets.systemBars) else Modifier),
+    ) {
+        VideoStage(
+            player = player,
+            controls = controls,
+            tracks = tracks,
+            queueSize = queue.paths.size,
+            index = index,
+            seekSeconds = appearance.seekSeconds,
+            keepAwake = keepAwake,
+            error = error,
+            minimizable = page.minimizable,
+            rotation = rotation,
+            full = full,
+            canFill = insets,
+            onLeave = ::leave,
+            onRotation = { picked ->
+                rotation = picked
+                Rotation.save(context, picked)
+                upright = false
+                // A fixed angle means turn now, which only shows with the video filling the screen.
+                if (picked != Rotation.Video && picked != Rotation.Phone) fill = true
+            },
+            onFill = {
+                if (full) {
+                    fill = false
+                    if (sideways) upright = true
+                } else {
+                    fill = true
+                    upright = false
                 }
             },
-            update = { view ->
-                view.player = player
-                view.keepScreenOn = keepAwake
+            onMediaInfo = {
+                val file = File(path)
+                mediaInfo = PlayRequest(Uri.fromFile(file), file.name, file)
             },
-            modifier = Modifier.fillMaxSize().then(if (insets) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier),
+            modifier = if (full) {
+                Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)
+            } else {
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+            },
         )
 
-        error?.let { message ->
-            Text(
-                text = "Can't play this file\n$message",
-                color = Color.White,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.align(Alignment.Center).padding(24.dp),
-            )
-        }
-
-        // An error shows the bar too, so there is a visible way back.
-        if (barVisible || error != null) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .then(if (insets) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // The triple dot is the leftmost: Info and Rotate live in it.
-                Box {
-                    TextButton(onClick = { menuOpen = true }, colors = white) { Text("⋮", fontSize = 22.sp) }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Info") },
-                            onClick = {
-                                menuOpen = false
-                                val path = queue.paths.getOrNull(player.currentMediaItemIndex) ?: latestPage.cur
-                                val file = File(path)
-                                infoRequest = PlayRequest(Uri.fromFile(file), file.name, file)
-                                showInfo = true
-                            },
-                        )
-                        if (insets) {
-                            DropdownMenuItem(
-                                text = { Text("Rotate screen") },
-                                onClick = {
-                                    menuOpen = false
-                                    manualLandscape = !landscape
-                                },
-                            )
+        if (!full) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp).clickable { infoOpen = !infoOpen }) {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        painterResource(if (infoOpen) CoreR.drawable.ic_s_up else CoreR.drawable.ic_s_down),
+                        contentDescription = if (infoOpen) "Hide details" else "Show details",
+                    )
+                }
+            }
+            if (infoOpen) {
+                val shown = File(path)
+                MediaDetailsScreen(
+                    shown,
+                    Modifier.weight(1f).fillMaxWidth(),
+                    onChanged = { now ->
+                        if (now.path != shown.path) {
+                            PlaylistStore.get(context, "video").replacePath(shown.path, now.path)
+                            WatchStore.replacePath(context, shown.path, now.path)
                         }
+                        // The player still holds the old file: it is opened again where it was.
+                        player.pause()
+                        val at = snapshot()
+                        val start = if (at.start == shown.path) now.path else at.start
+                        val cur = if (at.cur == shown.path) now.path else at.cur
+                        skipSave[0] = true
+                        latestUpdate(at.copy(start = start, cur = cur))
+                        onReload()
+                    },
+                )
+            } else {
+                QueueList(queue, index, Modifier.weight(1f).fillMaxWidth()) { picked ->
+                    if (picked != player.currentMediaItemIndex) {
+                        player.seekTo(picked, 0L)
+                        player.play()
                     }
                 }
-                TextButton(
-                    onClick = {
-                        leaving[0] = true
-                        onBack()
-                    },
-                    colors = white,
-                ) { Text("‹ Back") }
-                Text(
-                    text = title,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
             }
         }
     }
 
-    val request = infoRequest
-    if (showInfo && request != null) PlayerInfoDialog(request, player.currentTracks) { showInfo = false }
+    mediaInfo?.let { request -> PlayerInfoDialog(request, player.currentTracks) { mediaInfo = null } }
+}
+
+@Composable
+private fun QueueList(queue: PreparedQueue, current: Int, modifier: Modifier, onPick: (Int) -> Unit) {
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = current)
+    LazyColumn(modifier, state = state) {
+        itemsIndexed(queue.paths) { index, path ->
+            val video = queue.known[path]
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(if (index == current) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                    .clickable { onPick(index) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val thumb = Modifier.width(96.dp).height(54.dp)
+                if (video != null) VideoThumb(video, thumb) else Box(thumb.background(Color.DarkGray))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        File(path).nameWithoutExtension,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val duration = video?.durationMs ?: WatchStore.get(path)?.durationMs
+                    if (duration != null && duration > 1) {
+                        Text(
+                            durationText(duration),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

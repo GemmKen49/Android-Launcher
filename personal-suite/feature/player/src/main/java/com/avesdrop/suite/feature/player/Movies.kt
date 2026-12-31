@@ -109,7 +109,7 @@ internal class Movie(
         get() = sections.filter { it.title == "Episodes" }.sumOf { it.files.size }.takeIf { it > 0 } ?: allFiles.size
 }
 
-private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "3gp", "flv", "wmv")
+internal val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "3gp", "flv", "wmv")
 private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
 private val POSTER_NAMES = setOf("poster", "cover", "folder", "thumb")
 

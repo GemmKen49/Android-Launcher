@@ -12,6 +12,9 @@ import kotlin.math.roundToLong
 enum class EditField {
     Name, Modified, Taken, Description, Artist, Copyright, Make, Model, Location,
     Title, Album, AlbumArtist, Year, Genre, Track, Cover, Date,
+
+    /** A field known by its name: one that can be added to a file. */
+    Extra,
 }
 
 internal const val DATE_PATTERN = "yyyy-MM-dd HH:mm:ss"
@@ -58,6 +61,32 @@ internal fun exifDegrees(value: Double): String {
     return "$degrees/1,$minutes/1,$seconds/10000"
 }
 
+private const val MAX_FIELD_NAME = 64
+
+/** What is wrong with [name] as the name of a new field, or null. [taken] are the fields the file already lists. */
+internal fun fieldNameProblem(name: String, taken: List<String>): String? {
+    val typed = name.trim()
+    return when {
+        typed.isEmpty() -> "Name the field"
+        typed.length > MAX_FIELD_NAME -> "That name is too long"
+        // What every one of the formats can use as the name of a field.
+        typed.any { it !in ' '..'}' || it == '=' } -> "Use English letters, digits and punctuation, without ="
+        typed.uppercase() in setOf("METADATA_BLOCK_PICTURE", "COVERART") -> "That name is reserved"
+        taken.any { it.equals(typed, ignoreCase = true) } -> "That field is already listed"
+        else -> null
+    }
+}
+
+/** As [valueProblem], for the added fields that only take numbers. */
+internal fun extraProblem(name: String, value: String, photo: Boolean = false): String? {
+    val typed = value.trim()
+    return when {
+        typed.isNotEmpty() && name == "Disc number" && !TRACK_SHAPE.matches(typed) -> "Write a number, such as 1 or 1/2"
+        typed.isNotEmpty() && name == "BPM" && !(typed.length <= 4 && typed.all { it in '0'..'9' }) -> "Write a whole number"
+        else -> valueProblem(EditField.Extra, typed, photo)
+    }
+}
+
 private const val MAX_NAME_BYTES = 255
 
 private val TRACK_SHAPE = Regex("""\d{1,4}(/\d{1,4})?""")
@@ -82,6 +111,7 @@ internal fun valueProblem(field: EditField, value: String, photo: Boolean = fals
         EditField.Cover -> null
         EditField.Description, EditField.Artist, EditField.Copyright, EditField.Make, EditField.Model,
         EditField.Title, EditField.Album, EditField.AlbumArtist, EditField.Genre,
+        EditField.Extra,
         -> when {
             typed.any { it < ' ' && it != '\n' } -> "That has characters that can't be saved"
             // EXIF text is ASCII: anything else would be saved as question marks.

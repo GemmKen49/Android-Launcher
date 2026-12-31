@@ -21,13 +21,18 @@ internal fun canWriteExif(file: File): Boolean = when (file.extension.lowercase(
 
 /**
  * Saves [value] as the [field] of [file] and returns where the file is now. For [EditField.Cover] the picture is
- * [cover], null removing it. Blocking; throws when it can't.
+ * [cover], null removing it; for [EditField.Extra] the field is the one called [name]. Blocking; throws when it can't.
  */
-internal fun saveDetail(file: File, field: EditField, value: String, cover: ByteArray? = null): File {
+internal fun saveDetail(file: File, field: EditField, value: String, cover: ByteArray? = null, name: String = ""): File {
     val typed = value.trim()
     // Music and video files keep their details as tags; the fields of the same name in a photo are EXIF ones.
     val kind = tagKindOf(file.name)
-    require(valueProblem(field, typed, photo = kind == null) == null)
+    val problem = if (field == EditField.Extra) {
+        extraProblem(name, typed, photo = kind == null)
+    } else {
+        valueProblem(field, typed, photo = kind == null)
+    }
+    require(problem == null)
     check(file.isFile) { "The file is gone" }
     return when (field) {
         EditField.Name -> renamed(file, typed)
@@ -36,10 +41,10 @@ internal fun saveDetail(file: File, field: EditField, value: String, cover: Byte
             file
         }
         else -> {
-            if (kind != null && field in kind.fields) {
-                rewriteTags(file, field, typed, cover)
+            if (kind != null && (field in kind.fields || field == EditField.Extra)) {
+                rewriteTags(file, field, typed, cover, name)
             } else {
-                rewriteExif(file) { it.change(field, typed) }
+                rewriteExif(file) { it.change(field, typed, name) }
             }
             file
         }
@@ -55,7 +60,11 @@ private fun renamed(file: File, name: String): File {
     return target
 }
 
-private fun ExifInterface.change(field: EditField, value: String) {
+/** The fields a photo can have added: the name shown and the tag. */
+internal val PHOTO_EXTRAS: Map<String, String> =
+    mapOf("User comment" to ExifInterface.TAG_USER_COMMENT, "Software" to ExifInterface.TAG_SOFTWARE)
+
+private fun ExifInterface.change(field: EditField, value: String, name: String) {
     val text = value.ifEmpty { null } // null removes the tag
     when (field) {
         EditField.Taken -> setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, text?.let { exifDate(it) })
@@ -73,6 +82,7 @@ private fun ExifInterface.change(field: EditField, value: String) {
             setAttribute(ExifInterface.TAG_GPS_LONGITUDE, exifDegrees(place.second))
             setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF, if (place.second < 0) "W" else "E")
         }
+        EditField.Extra -> setAttribute(PHOTO_EXTRAS.getValue(name), text)
         else -> Unit // the file's own name and date, and the tags of music and videos
     }
 }
@@ -100,16 +110,20 @@ private fun rewriteExif(file: File, change: (ExifInterface) -> Unit) {
 private const val SPARE_BYTES = 8L * 1024 * 1024
 
 /** As [rewriteExif], for the tags of music and videos: the whole file is written again next to the original. */
-private fun rewriteTags(file: File, field: EditField, value: String, cover: ByteArray?) {
+private fun rewriteTags(file: File, field: EditField, value: String, cover: ByteArray?, name: String) {
     val modified = file.lastModified()
     val folder = requireNotNull(file.parentFile)
     check(folder.usableSpace > file.length() + (cover?.size ?: 0) + SPARE_BYTES) { "Not enough free space to make the changed copy" }
     // The same extension, because that is how the kind of file is told.
     val copy = File(folder, ".edit_${System.nanoTime()}.${file.extension}")
     try {
-        writeTags(file, copy, field, value, cover)
+        writeTags(file, copy, field, value, cover, name)
         val written = readTags(copy)
-        val kept = if (field == EditField.Cover) written.cover != null else field in written.values
+        val kept = when (field) {
+            EditField.Cover -> written.cover != null
+            EditField.Extra -> written.extras.keys.any { it.equals(name, ignoreCase = true) }
+            else -> field in written.values
+        }
         val wanted = if (field == EditField.Cover) cover != null else value.isNotEmpty()
         check(kept == wanted) { "The changed copy doesn't have the new value" }
         val tracks = trackCount(file)
