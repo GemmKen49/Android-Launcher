@@ -93,7 +93,7 @@ private fun rowsIn(entries: List<ArcEntry>, prefix: String): List<ArcRow> {
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun ArchiveScreen(file: File, onClose: () -> Unit) {
+internal fun ArchiveScreen(file: File, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val roots = remember { context.storageRoots() }

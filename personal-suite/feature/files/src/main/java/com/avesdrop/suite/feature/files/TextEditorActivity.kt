@@ -49,7 +49,7 @@ class TextEditorActivity : ComponentActivity() {
 }
 
 @Composable
-private fun TextEditorScreen(file: File, onClose: () -> Unit) {
+internal fun TextEditorScreen(file: File, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var original by remember { mutableStateOf<String?>(null) }

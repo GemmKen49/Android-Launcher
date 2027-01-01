@@ -43,6 +43,27 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- A temporary window for a file sent by another app; started only by the app's own OpenActivity. -->
+        <activity android:screenOrientation="portrait"
+            android:name=".OpenedTextActivity"
+            android:exported="false"
+            android:icon="@drawable/ic_files"
+            android:label="@string/text_editor_label"
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize"
+            android:taskAffinity="com.avesdrop.suite.opened" />
+
+        <!-- A temporary window for a file sent by another app; started only by the app's own OpenActivity. -->
+        <activity android:screenOrientation="portrait"
+            android:name=".OpenedArchiveActivity"
+            android:exported="false"
+            android:icon="@drawable/ic_files"
+            android:label="@string/archive_label"
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
+            android:taskAffinity="com.avesdrop.suite.opened" />
     </application>
 
 </manifest>

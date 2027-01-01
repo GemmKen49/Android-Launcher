@@ -352,7 +352,7 @@ private fun GalleryContent(resumeTick: Int, openPath: String?, onOpenHandled: ()
 }
 
 /** An image that MediaStore doesn't know yet (just saved): show it anyway, straight from its file. */
-private fun adHocItem(file: File) = MediaItem(
+internal fun adHocItem(file: File) = MediaItem(
     id = -1L,
     uri = Uri.fromFile(file),
     path = file.path,

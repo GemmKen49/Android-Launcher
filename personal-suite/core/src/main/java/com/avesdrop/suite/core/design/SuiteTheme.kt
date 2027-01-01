@@ -1,5 +1,6 @@
 package com.avesdrop.suite.core.design
 
+import androidx.compose.material3.LocalContentColor
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +37,9 @@ fun SuiteTheme(content: @Composable () -> Unit) {
         else -> lightColorScheme()
     }
     CompositionLocalProvider(LocalAppearance provides appearance) {
-        MaterialTheme(colorScheme = colors, content = content)
+        MaterialTheme(colorScheme = colors) {
+            // Text outside a Surface would otherwise stay black whatever the theme.
+            CompositionLocalProvider(LocalContentColor provides colors.onBackground, content = content)
+        }
     }
 }

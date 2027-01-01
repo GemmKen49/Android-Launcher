@@ -2,13 +2,24 @@
 
 package com.avesdrop.suite.feature.player
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -71,6 +82,7 @@ internal fun RequestOrientation(orientation: Int) {
 private val SPEEDS = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 private const val HIDE_AFTER_MS = 3500L
 private const val PILL_MS = 800L
+private const val SKIP_MS = 1000L // single taps keep skipping for this long after the last skip
 
 private fun speedText(speed: Float): String = "×" + speed.toString().removeSuffix(".0")
 
@@ -113,6 +125,7 @@ internal fun VideoStage(
     var skipped by remember(player) { mutableIntStateOf(0) } // seconds, while the pill adds them up
     var holding by remember(player) { mutableStateOf(false) }
     var touches by remember { mutableIntStateOf(0) } // restarts the wait before the controls hide
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(player) {
         while (true) {
@@ -131,7 +144,7 @@ internal fun VideoStage(
     }
     LaunchedEffect(pill, skipped, holding) {
         if (pill != null && !holding) {
-            delay(PILL_MS)
+            delay(if (skipped != 0) SKIP_MS else PILL_MS)
             pill = null
             skipped = 0
         }
@@ -178,37 +191,67 @@ internal fun VideoStage(
             Modifier
                 .fillMaxSize()
                 .pointerInput(player, seekSeconds) {
-                    detectTapGestures(
-                        onTap = { controls.value = !controls.value },
-                        onDoubleTap = { at ->
-                            when {
-                                at.x < size.width / 3f -> skip(-seekSeconds)
-                                at.x > size.width * 2f / 3f -> skip(seekSeconds)
-                                else -> controls.value = !controls.value
+                    var waiting: Job? = null // a first tap that may still become a double tap
+
+                    /** -1 for the left third, 1 for the right third, 0 for the middle. */
+                    fun side(x: Float): Int = when {
+                        x < size.width / 3f -> -1
+                        x > size.width * 2f / 3f -> 1
+                        else -> 0
+                    }
+
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        var lifted = false
+                        var held = false
+                        try {
+                            withTimeout(viewConfiguration.longPressTimeoutMillis) {
+                                lifted = waitForUpOrCancellation()?.also { it.consume() } != null
                             }
-                        },
-                        onLongPress = { at ->
-                            val held = when {
-                                at.x < size.width / 3f -> 0.5f
-                                at.x > size.width * 2f / 3f -> 2f
-                                else -> null
-                            }
-                            if (held != null) {
+                        } catch (_: PointerEventTimeoutCancellationException) {
+                            held = true
+                        }
+                        val at = side(down.position.x)
+                        if (held) {
+                            if (at == 0) {
+                                waitForUpOrCancellation()
+                            } else {
+                                waiting?.cancel()
+                                waiting = null
+                                val faster = if (at < 0) 0.5f else 2f
                                 holding = true
                                 skipped = 0
-                                player.setPlaybackSpeed(held)
-                                pill = speedText(held)
+                                player.setPlaybackSpeed(faster)
+                                pill = speedText(faster)
+                                try {
+                                    waitForUpOrCancellation()?.consume()
+                                } finally {
+                                    holding = false
+                                    player.setPlaybackSpeed(speed)
+                                    pill = null
+                                }
                             }
-                        },
-                        onPress = {
-                            tryAwaitRelease()
-                            if (holding) {
-                                holding = false
-                                player.setPlaybackSpeed(speed)
-                                pill = null
+                        } else if (lifted) {
+                            val first = waiting?.takeIf { it.isActive }
+                            when {
+                                // Already skipping this way: every further tap skips at once.
+                                at != 0 && skipped != 0 && (skipped > 0) == (at > 0) -> {
+                                    first?.cancel()
+                                    waiting = null
+                                    skip(at * seekSeconds)
+                                }
+                                first != null -> {
+                                    first.cancel()
+                                    waiting = null
+                                    if (at != 0) skip(at * seekSeconds) else controls.value = !controls.value
+                                }
+                                else -> waiting = scope.launch {
+                                    delay(viewConfiguration.doubleTapTimeoutMillis)
+                                    controls.value = !controls.value
+                                }
                             }
-                        },
-                    )
+                        }
+                    }
                 },
         )
 
@@ -242,7 +285,7 @@ internal fun VideoStage(
                 }
                 Box {
                     ControlButton(CoreR.drawable.ic_s_settings, "Player settings") { menu = GearPage.Main }
-                    DropdownMenu(expanded = menu != null, onDismissRequest = { menu = null }) {
+                    PlainMenu(expanded = menu != null, onDismiss = { menu = null }) {
                         when (menu) {
                             GearPage.Main -> {
                                 MenuEntry("Playback speed: " + speedText(speed)) { menu = GearPage.Speed }
@@ -371,6 +414,31 @@ internal fun VideoStage(
             ) {
                 Text(text, color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             }
+        }
+    }
+}
+
+/** A menu under its button that appears and goes at once, without the stock menu's animation. */
+@Composable
+private fun PlainMenu(expanded: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    if (!expanded) return
+    val below = with(LocalDensity.current) { 48.dp.roundToPx() }
+    Popup(
+        alignment = Alignment.TopEnd,
+        offset = IntOffset(0, below),
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true),
+    ) {
+        Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 3.dp, shadowElevation = 6.dp) {
+            Column(
+                Modifier
+                    .width(IntrinsicSize.Max)
+                    .widthIn(min = 160.dp, max = 280.dp)
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp),
+                content = content,
+            )
         }
     }
 }

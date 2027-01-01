@@ -144,6 +144,7 @@ internal fun PlayingContent(
     onUpdate: (PlayingPage) -> Unit,
     onBack: () -> Unit,
     onMinimize: (PlayingPage) -> Unit,
+    standalone: Boolean = false, // in a window of its own: there is no bar to shrink into
 ) {
     val context = LocalContext.current
     val latestPage by rememberUpdatedState(page)
@@ -157,7 +158,7 @@ internal fun PlayingContent(
         BackHandler(enabled = focused) { if (page.minimizable) onMinimize(page) else onBack() }
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
     } else {
-        VideoSurface(queue, page, focused, onUpdate, onBack, onMinimize, onReload = { revision++ })
+        VideoSurface(queue, page, focused, standalone, onUpdate, onBack, onMinimize, onReload = { revision++ })
     }
 }
 
@@ -166,6 +167,7 @@ private fun VideoSurface(
     queue: PreparedQueue,
     page: PlayingPage,
     focused: Boolean,
+    standalone: Boolean,
     onUpdate: (PlayingPage) -> Unit,
     onBack: () -> Unit,
     onMinimize: (PlayingPage) -> Unit,
@@ -347,7 +349,7 @@ private fun VideoSurface(
             seekSeconds = appearance.seekSeconds,
             keepAwake = keepAwake,
             error = error,
-            minimizable = page.minimizable,
+            minimizable = page.minimizable && !standalone,
             rotation = rotation,
             full = full,
             onLeave = ::leave,

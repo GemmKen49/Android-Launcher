@@ -26,7 +26,7 @@ internal object ArchiveJobs {
     /** [total] 0 = not known. */
     data class Progress(val title: String, val label: String, val done: Int = 0, val total: Int = 0)
 
-    private const val VIEW_DIR = "archive_view"
+    private const val VIEW_DIR = ARCHIVE_VIEW_DIR
     private const val VIEW_KEEP_MS = 24 * 60 * 60 * 1000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

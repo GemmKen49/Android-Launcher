@@ -113,6 +113,15 @@ private val TEXT_EXTENSIONS = setOf(
     "cpp", "hpp", "rs", "go", "sql", "srt", "tex",
 )
 
+/** Whether the archive browser can read a file with this name. */
+fun isArchiveName(name: String): Boolean = ArchiveType.of(name) != null
+
+/** Whether the name is of a kind the text editor takes. */
+fun isTextName(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in TEXT_EXTENSIONS
+
+/** Where files taken out of an archive to be opened are put, inside the cache. */
+const val ARCHIVE_VIEW_DIR = "archive_view"
+
 /** Small text-like files open in the built-in editor. */
 internal fun isEditableText(file: File): Boolean {
     if (!file.isFile || file.length() > MAX_EDIT_BYTES) return false
