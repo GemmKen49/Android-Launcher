@@ -72,8 +72,8 @@ internal object RrParser {
 
 /** The link to the RainRoute app: its content provider and its launch intent. */
 internal object RainRouteLink {
-    const val PACKAGE = "com.avesdrop.maps"
-    private const val AUTHORITY = "com.avesdrop.maps.weather"
+    const val PACKAGE = "com.personal.rainroute"
+    private const val AUTHORITY = "com.personal.rainroute.weather"
     val URI: Uri = Uri.parse("content://$AUTHORITY")
 
     fun isInstalled(context: Context): Boolean =

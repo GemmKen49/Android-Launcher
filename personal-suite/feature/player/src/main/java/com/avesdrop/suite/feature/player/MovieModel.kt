@@ -57,13 +57,13 @@ internal fun showSections(group: List<ScannedMovie>): List<MovieSection> {
     return result
 }
 
-/** "Season 1, 12 episodes" for one season, "Seasons: 1, 2, 3 · 36 episodes" for more. */
+/** "3 Seasons • 36 Episodes", or the episodes alone where no folder names a season. */
 internal fun countText(seasons: List<Int>, episodes: Int): String {
-    val noun = if (episodes == 1) "1 episode" else "$episodes episodes"
+    val noun = if (episodes == 1) "1 Episode" else "$episodes Episodes"
     return when (seasons.size) {
         0 -> noun
-        1 -> "Season ${seasons.first()}, $noun"
-        else -> "Seasons: ${seasons.joinToString(", ")} · $noun"
+        1 -> "1 Season • $noun"
+        else -> "${seasons.size} Seasons • $noun"
     }
 }
 

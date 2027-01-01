@@ -1,10 +1,17 @@
 package com.avesdrop.suite.feature.player
 
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import com.avesdrop.suite.core.design.IconAction
+import com.avesdrop.suite.core.media.NamePromptDialog
+import com.avesdrop.suite.core.media.Playlist
+import com.avesdrop.suite.core.media.PlaylistSelection
+import kotlinx.coroutines.launch
 import com.avesdrop.suite.core.storage.RecentOpened
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,19 +25,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.avesdrop.suite.core.media.AddToPlaylistDialog
 import com.avesdrop.suite.core.media.PlaylistStore
 import com.avesdrop.suite.core.media.PlaylistsPage
-import com.avesdrop.suite.core.media.PropertiesScreen
 import com.avesdrop.suite.core.storage.AllFilesAccessScreen
-import com.avesdrop.suite.core.tabs.Tab
-import com.avesdrop.suite.core.tabs.TabStrip
-import com.avesdrop.suite.core.tabs.TabbedContent
-import com.avesdrop.suite.core.tabs.TabsController
-import com.avesdrop.suite.core.tabs.rememberTabsController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.avesdrop.suite.core.R as CoreR
 import java.util.Locale
 import com.avesdrop.suite.core.design.PullToReload
 import com.avesdrop.suite.core.design.EmptyMessage
@@ -42,152 +43,178 @@ import androidx.compose.runtime.mutableIntStateOf
 private enum class PlayerNav(val label: String, @DrawableRes val icon: Int) {
     Videos("Videos", R.drawable.ic_nav_videos),
     Movies("Movies", R.drawable.ic_nav_movies),
+    Playlists("Playlists", CoreR.drawable.ic_s_playlist_add),
 }
+
+private fun rootPage(nav: PlayerNav): LibraryPage = when (nav) {
+    PlayerNav.Videos -> LibraryPage()
+    PlayerNav.Movies -> LibraryPage(view = "movies", label = "Movies")
+    PlayerNav.Playlists -> LibraryPage(view = "playlists", label = "Playlists")
+}
+
+/** What the bar at the top calls [page]. */
+private fun heading(page: LibraryPage): String =
+    if (page.view == "folders" && page.folder == null) "Folders" else page.label
 
 @Composable
 internal fun PlayerScreen(
     hasAccess: Boolean,
     onRequestAccess: () -> Unit,
-    onAllTabsClosed: () -> Unit,
     openRequest: String?,
     onOpenRequestHandled: () -> Unit,
 ) {
     if (hasAccess) {
-        PlayerShell(onAllTabsClosed, openRequest, onOpenRequestHandled)
+        PlayerShell(openRequest, onOpenRequestHandled)
     } else {
         AllFilesAccessScreen("Videos", onRequestAccess)
     }
 }
 
 /**
- * Tabs on top (Videos and Movies each have their own set), the active tab(s), and the bottom navigation.
- * A single playing tab fills the window.
+ * The side bar chooses between folders, films and playlists, each of which remembers where it was. A playing video
+ * fills the window.
  */
 @Composable
-private fun PlayerShell(onAllTabsClosed: () -> Unit, openRequest: String?, onOpenRequestHandled: () -> Unit) {
-    val videoTabs = rememberTabsController(
-        key = "player",
-        newTabData = { LibraryPage().encode() },
-        onAllClosed = onAllTabsClosed,
-    )
-    val movieTabs = rememberTabsController(
-        key = "movies",
-        newTabData = { LibraryPage(view = "movies", label = "Movies").encode() },
-        onAllClosed = onAllTabsClosed,
-    )
-    var nav by rememberSaveable { mutableStateOf(PlayerNav.Videos) }
+private fun PlayerShell(openRequest: String?, onOpenRequestHandled: () -> Unit) {
+    val context = LocalContext.current
+    // Kept in storage, so that closing the window keeps the place, and where a video was.
+    val prefs = remember { context.getSharedPreferences("player_ui", Context.MODE_PRIVATE) }
+    var nav by remember {
+        mutableStateOf(PlayerNav.entries.firstOrNull { it.name == prefs.getString("nav", null) } ?: PlayerNav.Videos)
+    }
+    val pages = remember {
+        mutableStateMapOf<PlayerNav, String>().apply {
+            for (entry in PlayerNav.entries) put(entry, prefs.getString("page_" + entry.name, null) ?: rootPage(entry).encode())
+        }
+    }
     // The one minimized video, as its page; opening another video replaces it.
     var minimized by rememberSaveable { mutableStateOf<String?>(null) }
+    // Goes up when a video is sent in from outside, so that the one it replaces can't write over it.
+    var generation by remember { mutableIntStateOf(0) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
 
-    // Another part of the suite asked for a video (a double tap in Files): it opens in a new Videos tab.
-    LaunchedEffect(openRequest, videoTabs) {
+    fun show(entry: PlayerNav) {
+        nav = entry
+        prefs.edit().putString("nav", entry.name).apply()
+    }
+
+    fun setPage(entry: PlayerNav, page: PlayerPage) {
+        val encoded = page.encode()
+        pages[entry] = encoded
+        prefs.edit().putString("page_" + entry.name, encoded).apply()
+    }
+
+    // Another part of the suite asked for a video (a double tap in Files).
+    LaunchedEffect(openRequest) {
         val path = openRequest ?: return@LaunchedEffect
-        val tabs = videoTabs ?: return@LaunchedEffect
-        nav = PlayerNav.Videos
+        generation++
+        show(PlayerNav.Videos)
         minimized = null
-        tabs.openNewTab(PlayingPage("file", path, path, 0L, true, LibraryPage()).encode())
+        setPage(PlayerNav.Videos, PlayingPage("file", path, path, 0L, true, LibraryPage()))
         onOpenRequestHandled()
     }
 
-    val controller = when (nav) {
-        PlayerNav.Videos -> videoTabs
-        PlayerNav.Movies -> movieTabs
-    }
-    val activeTab = controller?.let { c -> c.session.tabs.firstOrNull { it.id == c.activeId } }
-    val fullScreen = controller != null && !controller.isSplit && activeTab != null && decodePage(activeTab.data) is PlayingPage
+    val current = nav
+    val page = decodePage(pages[current].orEmpty())
 
-    Scaffold(
-        bottomBar = {
-            if (!fullScreen) {
-                Column {
-                    val waiting = minimized?.let { decodePage(it) as? PlayingPage }
-                    if (nav == PlayerNav.Videos && waiting != null && videoTabs != null && activeTab != null) {
-                        MiniVideoBar(
-                            page = waiting,
-                            onExpand = {
-                                // Back to it in the current tab, which Back will then return to where it is now.
-                                val here = decodePage(activeTab.data) as? LibraryPage ?: waiting.back
-                                videoTabs.update(activeTab.id, waiting.copy(back = here, play = false).encode())
-                                minimized = null
-                            },
-                            onClose = { minimized = null },
-                        )
-                    }
-                    NavigationBar {
-                        PlayerNav.entries.forEach { entry ->
-                            NavigationBarItem(
-                                selected = nav == entry,
-                                onClick = { nav = entry },
-                                icon = { Icon(painterResource(entry.icon), contentDescription = null) },
-                                label = { Text(entry.label) },
-                            )
-                        }
-                    }
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        // Only to swipe it away: a swipe to open would fight with the strips that scroll sideways.
+        gesturesEnabled = drawer.isOpen,
+        drawerContent = {
+            ModalDrawerSheet(Modifier.width(260.dp)) {
+                IconAction(CoreR.drawable.ic_s_close, "Close side bar", Modifier.padding(4.dp)) { scope.launch { drawer.close() } }
+                PlayerNav.entries.forEach { entry ->
+                    NavigationDrawerItem(
+                        label = { Text(entry.label) },
+                        icon = { Icon(painterResource(entry.icon), contentDescription = null) },
+                        selected = entry == current,
+                        onClick = {
+                            show(entry)
+                            scope.launch { drawer.close() }
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
                 }
             }
         },
-    ) { padding ->
-        Column(Modifier.then(if (fullScreen) Modifier else Modifier.padding(padding))) {
-            if (controller != null) {
-                if (!fullScreen) TabStrip(controller = controller, title = { pageTitle(it.data) }, modifier = Modifier.fillMaxWidth())
-                TabbedContent(controller, Modifier.weight(1f)) { tab, focused ->
-                    PlayerTabContent(
-                        tab = tab,
-                        focused = focused,
-                        controller = controller,
-                        onMinimize = { minimized = it.encode() },
-                        onVideoOpened = { minimized = null },
-                        onRenamed = { old, now ->
-                            val waiting = minimized?.let { decodePage(it) as? PlayingPage }
-                            if (waiting != null) {
-                                minimized = waiting.copy(
-                                    start = if (waiting.start == old) now else waiting.start,
-                                    cur = if (waiting.cur == old) now else waiting.cur,
-                                ).encode()
-                            }
-                        },
-                    )
+    ) {
+        if (page is PlayingPage) {
+            val shown = generation
+            key(current, shown) {
+                PlayingContent(
+                    page = page,
+                    focused = true,
+                    onUpdate = { if (generation == shown) setPage(current, it) },
+                    onBack = { setPage(current, page.back) },
+                    onMinimize = { now ->
+                        minimized = now.encode()
+                        setPage(current, now.back)
+                    },
+                )
+            }
+        } else if (page is LibraryPage) {
+            Scaffold(
+                topBar = {
+                    Row(
+                        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).padding(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconAction(CoreR.drawable.ic_s_menu, "Open side bar") { scope.launch { drawer.open() } }
+                        Text(
+                            heading(page),
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(start = 8.dp),
+                        )
+                    }
+                },
+                bottomBar = {
+                    Box(Modifier.navigationBarsPadding()) {
+                        val waiting = minimized?.let { decodePage(it) as? PlayingPage }
+                        if (current != PlayerNav.Movies && waiting != null) {
+                            MiniVideoBar(
+                                page = waiting,
+                                onExpand = {
+                                    // Back will return to where things are now.
+                                    setPage(current, waiting.copy(back = page, play = false))
+                                    minimized = null
+                                },
+                                onClose = { minimized = null },
+                            )
+                        }
+                    }
+                },
+            ) { padding ->
+                Box(Modifier.padding(padding).fillMaxSize()) {
+                    key(current) {
+                        LibraryContent(
+                            page = page,
+                            focused = true,
+                            onChange = { setPage(current, it) },
+                            onRenamed = { old, now ->
+                                val waiting = minimized?.let { decodePage(it) as? PlayingPage }
+                                if (waiting != null) {
+                                    minimized = waiting.copy(
+                                        start = if (waiting.start == old) now else waiting.start,
+                                        cur = if (waiting.cur == old) now else waiting.cur,
+                                    ).encode()
+                                }
+                            },
+                            onPlay = { src, path ->
+                                RecentOpened.record(context, path)
+                                if (!src.startsWith("movie")) minimized = null
+                                setPage(current, PlayingPage(src, path, path, 0L, true, page))
+                            },
+                        )
+                    }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun PlayerTabContent(
-    tab: Tab,
-    focused: Boolean,
-    controller: TabsController,
-    onMinimize: (PlayingPage) -> Unit,
-    onVideoOpened: () -> Unit,
-    onRenamed: (String, String) -> Unit,
-) {
-    val page = remember(tab.data) { decodePage(tab.data) }
-    val context = LocalContext.current
-    when (page) {
-        is LibraryPage -> LibraryContent(
-            page = page,
-            focused = focused,
-            onChange = { controller.update(tab.id, it.encode()) },
-            onRenamed = onRenamed,
-            onPlay = { src, path ->
-                RecentOpened.record(context, path)
-                if (!src.startsWith("movie:")) onVideoOpened()
-                controller.update(tab.id, PlayingPage(src, path, path, 0L, true, page).encode())
-            },
-        )
-        is PlayingPage -> PlayingContent(
-            page = page,
-            focused = focused,
-            insets = !controller.isSplit,
-            onUpdate = { controller.update(tab.id, it.encode()) },
-            onBack = { controller.update(tab.id, page.back.encode()) },
-            onMinimize = { now ->
-                onMinimize(now)
-                controller.update(tab.id, now.back.encode())
-            },
-        )
-    }
+    BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -199,6 +226,8 @@ private fun sizeText(bytes: Long): String {
     return if (mb >= 1024) String.format(Locale.ROOT, "%.1f GB", mb / 1024) else String.format(Locale.ROOT, "%.0f MB", mb)
 }
 
+private fun rootLabel(page: LibraryPage): String = if (page.view == "playlists") "Playlists" else "Videos"
+
 @Composable
 private fun LibraryContent(
     page: LibraryPage,
@@ -208,7 +237,7 @@ private fun LibraryContent(
     onPlay: (src: String, path: String) -> Unit,
 ) {
     if (page.view == "movies") {
-        MoviesContent(page, focused, onChange, onPlay)
+        MoviesContent(page, focused, onChange, onPlay, onRenamed)
         return
     }
     val context = LocalContext.current
@@ -216,27 +245,18 @@ private fun LibraryContent(
     var reloadTick by remember { mutableIntStateOf(0) }
     val videos by produceState<List<VideoItem>?>(null, reloadTick) { value = withContext(Dispatchers.IO) { loadVideos(context) } }
     val folders = remember(videos) { videos?.let { groupByFolder(it) } }
-    var addTo by remember { mutableStateOf<List<String>?>(null) }
-    var properties by remember { mutableStateOf<List<File>?>(null) }
+    // Folder ids in the list of folders, video paths inside one; playlists have their own.
+    val picked = remember(page.folder) { mutableStateListOf<String>() }
+    val playlistPicked = remember(page.playlist) { PlaylistSelection() }
+    var renaming by remember { mutableStateOf<Playlist?>(null) }
+    var deleting by remember { mutableStateOf<List<String>?>(null) }
+    val play: (List<String>) -> Unit = { paths -> onPlay("list:" + paths.joinToString("\n"), paths.first()) }
 
     BackHandler(enabled = focused && (page.folder != null || page.playlist != null)) {
-        onChange(page.copy(folder = null, playlist = null, label = "Videos"))
+        onChange(page.copy(folder = null, playlist = null, label = rootLabel(page)))
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = page.view == "folders",
-                onClick = { onChange(LibraryPage(view = "folders")) },
-                label = { Text("Folders") },
-            )
-            FilterChip(
-                selected = page.view == "playlists",
-                onClick = { onChange(LibraryPage(view = "playlists")) },
-                label = { Text("Playlists") },
-            )
-        }
-
         PullToReload(
             onReload = {
                 rescanFolders(context, Environment.DIRECTORY_MOVIES, Environment.DIRECTORY_DCIM, Environment.DIRECTORY_DOWNLOADS)
@@ -250,17 +270,30 @@ private fun LibraryContent(
                         store = store,
                         openId = page.playlist,
                         onOpenChange = { id ->
-                            onChange(page.copy(playlist = id, label = id?.let { store.get(it)?.name } ?: "Videos"))
+                            onChange(page.copy(playlist = id, label = id?.let { store.get(it)?.name } ?: "Playlists"))
                         },
                         onPlay = { playlist, index -> onPlay("playlist:" + playlist.id, playlist.items[index]) },
                         itemRow = { path -> PlaylistVideoRow(path, videos.orEmpty()) },
                         modifier = Modifier.weight(1f),
+                        selection = playlistPicked,
+                        showTitle = false,
                     )
                     folders == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("Loading…") }
                     folders.isEmpty() -> EmptyMessage("No videos found", Modifier.weight(1f))
                     page.folder == null -> LazyColumn(Modifier.weight(1f), state = rememberKeptListState("video:folders")) {
                         items(folders, key = { it.id }) { folder ->
-                            FolderRow(folder) { onChange(page.copy(folder = folder.id, label = folder.name)) }
+                            FolderRow(
+                                folder = folder,
+                                selected = folder.id in picked,
+                                onClick = {
+                                    if (picked.isEmpty()) {
+                                        onChange(page.copy(folder = folder.id, label = folder.name))
+                                    } else {
+                                        picked.toggle(folder.id)
+                                    }
+                                },
+                                onLongClick = { picked.toggle(folder.id) },
+                            )
                         }
                     }
                     else -> {
@@ -268,17 +301,16 @@ private fun LibraryContent(
                         if (folder == null) {
                             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("This folder is empty now") }
                         } else {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { onChange(page.copy(folder = null, label = "Videos")) }) { Text("‹ Folders") }
-                                Text(folder.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
-                            }
+                            TextButton(onClick = { onChange(page.copy(folder = null, label = "Videos")) }) { Text("‹ Folders") }
                             LazyColumn(Modifier.weight(1f), state = rememberKeptListState("video:folder:${folder.id}")) {
                                 items(folder.videos, key = { it.id }) { video ->
                                     VideoRow(
                                         video = video,
-                                        onClick = { onPlay("folder:" + folder.id, video.path) },
-                                        onAddToPlaylist = { addTo = listOf(video.path) },
-                                        onProperties = { properties = listOf(File(video.path)) },
+                                        selected = video.path in picked,
+                                        onClick = {
+                                            if (picked.isEmpty()) onPlay("folder:" + folder.id, video.path) else picked.toggle(video.path)
+                                        },
+                                        onLongClick = { picked.toggle(video.path) },
                                     )
                                 }
                             }
@@ -287,28 +319,116 @@ private fun LibraryContent(
                 }
             }
         }
+
+        val open = page.playlist?.let { store.get(it) }
+        when {
+            page.view == "playlists" && open == null && playlistPicked.lists.isNotEmpty() -> {
+                val lists = playlistPicked.lists.mapNotNull { store.get(it) }
+                VideoSelectionBar(
+                    count = lists.size,
+                    files = lists.flatMap { it.items }.map(::File).filter { it.exists() },
+                    onSelectAll = {
+                        playlistPicked.lists.clear()
+                        playlistPicked.lists.addAll(store.playlists.map { it.id })
+                    },
+                    onClear = { playlistPicked.clear() },
+                    onPlay = play,
+                    onRename = lists.singleOrNull()?.let { only -> { renaming = only } },
+                    onRemove = { deleting = lists.map { it.id } },
+                    removeLabel = "Delete playlist",
+                )
+            }
+            page.view == "playlists" && open != null && playlistPicked.items.isNotEmpty() -> {
+                val places = playlistPicked.items.filter { it in open.items.indices }
+                val files = places.map { File(open.items[it]) }.filter { it.exists() }
+                VideoSelectionBar(
+                    count = places.size,
+                    files = files,
+                    onSelectAll = {
+                        playlistPicked.items.clear()
+                        playlistPicked.items.addAll(open.items.indices)
+                    },
+                    onClear = { playlistPicked.clear() },
+                    onPlay = play,
+                    trash = files.distinct(),
+                    trashNote = "${files.distinct().size} video(s) move to the trash.",
+                    properties = true,
+                    onRenamed = onRenamed,
+                    onChanged = { reloadTick++ },
+                    onRemove = {
+                        // From the end, so that the places still to go don't move.
+                        places.sortedDescending().forEach { store.removeAt(open.id, it) }
+                        playlistPicked.clear()
+                    },
+                )
+            }
+            page.view == "folders" && picked.isNotEmpty() && folders != null -> {
+                val inFolder = page.folder?.let { id -> folders.firstOrNull { it.id == id } }
+                val files = if (page.folder == null) {
+                    picked.flatMap { id -> folders.firstOrNull { it.id == id }?.videos.orEmpty() }.map { File(it.path) }
+                } else {
+                    picked.map(::File)
+                }
+                VideoSelectionBar(
+                    count = picked.size,
+                    files = files,
+                    onSelectAll = {
+                        val all = inFolder?.videos?.map { it.path } ?: folders.map { it.id }
+                        picked.clear()
+                        picked.addAll(all)
+                    },
+                    onClear = { picked.clear() },
+                    onPlay = play,
+                    trash = files,
+                    trashNote = "${files.size} video(s) move to the trash." +
+                        if (page.folder == null) " Other files in the folders stay." else "",
+                    properties = page.folder != null,
+                    onRenamed = onRenamed,
+                    onChanged = { reloadTick++ },
+                )
+            }
+        }
     }
 
-    addTo?.let { paths -> AddToPlaylistDialog(store, paths) { addTo = null } }
-    properties?.let { files ->
-        PropertiesScreen(
-            files,
-            onChanged = { old, now ->
-                if (old.path != now.path) {
-                    store.replacePath(old.path, now.path)
-                    WatchStore.replacePath(context, old.path, now.path)
-                    onRenamed(old.path, now.path)
-                }
-                reloadTick++
+    renaming?.let { playlist ->
+        NamePromptDialog(
+            title = "Rename playlist",
+            initial = playlist.name,
+            confirmLabel = "Rename",
+            onConfirm = { name ->
+                store.rename(playlist.id, name)
+                renaming = null
+                playlistPicked.clear()
             },
-        ) { properties = null }
+            onDismiss = { renaming = null },
+        )
+    }
+    deleting?.let { ids ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete playlist?") },
+            text = { Text("${ids.size} playlist(s) are deleted. The files in them are not touched.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    ids.forEach { store.delete(it) }
+                    deleting = null
+                    playlistPicked.clear()
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FolderRow(folder: VideoFolder, onClick: () -> Unit) {
+private fun FolderRow(folder: VideoFolder, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier
+            .fillMaxWidth()
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -326,15 +446,15 @@ private fun FolderRow(folder: VideoFolder, onClick: () -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun VideoRow(video: VideoItem, onClick: () -> Unit, onAddToPlaylist: () -> Unit, onProperties: () -> Unit) {
+private fun VideoRow(video: VideoItem, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val context = LocalContext.current
     remember { WatchStore.ensureLoaded(context) }
-    var menu by remember { mutableStateOf(false) }
     Box {
         Row(
             Modifier
                 .fillMaxWidth()
-                .combinedClickable(onClick = onClick, onLongClick = { menu = true })
+                .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -356,11 +476,6 @@ private fun VideoRow(video: VideoItem, onClick: () -> Unit, onAddToPlaylist: () 
                     )
                 }
             }
-        }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("Play") }, onClick = { menu = false; onClick() })
-            DropdownMenuItem(text = { Text("Add to playlist") }, onClick = { menu = false; onAddToPlaylist() })
-            DropdownMenuItem(text = { Text("Properties") }, onClick = { menu = false; onProperties() })
         }
     }
 }

@@ -23,8 +23,8 @@ val PlayerApp = AppEntry(
 )
 
 /**
- * Media Player window: tabs, a video library with playlists, and the player. singleTask, so a video sent from another
- * app (a double tap in Files) arrives in onNewIntent and opens in a new tab of the window that is already there.
+ * Videos window: folders, films and playlists, and the player. singleTask, so a video sent from another app (a double
+ * tap in Files) arrives in onNewIntent and opens in the window that is already there.
  */
 class PlayerActivity : ComponentActivity() {
 
@@ -41,8 +41,6 @@ class PlayerActivity : ComponentActivity() {
                 PlayerScreen(
                     hasAccess = hasAccess,
                     onRequestAccess = { requestAllFilesAccess() },
-                    // Closing the last tab closes the window and removes it from Recents.
-                    onAllTabsClosed = { finishAndRemoveTask() },
                     openRequest = openRequest,
                     onOpenRequestHandled = { openRequest = null },
                 )

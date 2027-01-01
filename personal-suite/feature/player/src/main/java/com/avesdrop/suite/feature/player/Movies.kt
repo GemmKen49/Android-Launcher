@@ -1,5 +1,10 @@
 package com.avesdrop.suite.feature.player
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.mutableStateListOf
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -275,7 +280,7 @@ private fun loadMovies(context: Context): List<Movie> {
 /** The episode count line, with the length of everything in the film once it is known. */
 private fun countLine(movie: Movie): String {
     val line = countText(movie.seasons, movie.episodeCount)
-    return DurationStore.total(movie.allFiles)?.let { "$line · ${lengthText(it)}" } ?: line
+    return DurationStore.total(movie.allFiles)?.let { "$line • ${lengthText(it)}" } ?: line
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -335,8 +340,11 @@ internal fun MoviesContent(
     focused: Boolean,
     onChange: (LibraryPage) -> Unit,
     onPlay: (src: String, path: String) -> Unit,
+    onRenamed: (String, String) -> Unit,
 ) {
     val context = LocalContext.current
+    // Film folders on the list, episode files on a film's page, in the order picked.
+    val picked = remember(page.movie) { mutableStateListOf<String>() }
     var refresh by remember { mutableIntStateOf(0) }
     val movies by produceState<List<Movie>?>(null, refresh) { value = withContext(Dispatchers.IO) { loadMovies(context) } }
     var editing by remember { mutableStateOf<Movie?>(null) }
@@ -350,12 +358,13 @@ internal fun MoviesContent(
 
     val list = movies
     val open = page.movie?.let { path -> list?.firstOrNull { movie -> movie.folders.any { it.path == path } } }
+    Column(Modifier.fillMaxSize()) {
     PullToReload(
         onReload = {
             rescanFolders(context, Environment.DIRECTORY_MOVIES)
             refresh++
         },
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.weight(1f).fillMaxWidth(),
     ) {
         when {
             list == null -> Text("Loading…", Modifier.align(Alignment.Center))
@@ -363,6 +372,7 @@ internal fun MoviesContent(
                 movie = open,
                 onBack = { onChange(page.copy(movie = null, label = "Movies")) },
                 onEdit = { editing = open },
+                picked = picked,
                 onPlay = { section, file -> onPlay("movie:" + section.folder.path + "|" + section.title, file.file.path) },
             )
             page.movie != null -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -386,10 +396,56 @@ internal fun MoviesContent(
             }
             else -> LazyColumn(Modifier.fillMaxSize(), state = rememberKeptListState("movies:list")) {
                 items(list, key = { it.folder.path }) { movie ->
-                    MovieCard(movie) { onChange(page.copy(movie = movie.folder.path, label = movie.title)) }
+                    val key = movie.folder.path
+                    MovieCard(
+                        movie = movie,
+                        selected = key in picked,
+                        onClick = {
+                            if (picked.isEmpty()) onChange(page.copy(movie = key, label = movie.title)) else picked.toggle(key)
+                        },
+                        onLongClick = { picked.toggle(key) },
+                    )
                 }
             }
         }
+    }
+
+    if (picked.isNotEmpty() && list != null) {
+        val playList: (List<String>) -> Unit = { paths -> onPlay("movielist:" + paths.joinToString("\n"), paths.first()) }
+        if (open == null) {
+            val films = picked.mapNotNull { path -> list.firstOrNull { it.folder.path == path } }
+            VideoSelectionBar(
+                count = films.size,
+                files = films.flatMap { film -> film.allFiles.map { it.file } },
+                onSelectAll = {
+                    picked.clear()
+                    picked.addAll(list.map { it.folder.path })
+                },
+                onClear = { picked.clear() },
+                onPlay = playList,
+                trash = films.flatMap { it.folders },
+                trashNote = "The folders of ${films.size} film(s) move to the trash with everything in them.",
+                onChanged = { refresh++ },
+            )
+        } else {
+            val files = picked.map(::File)
+            VideoSelectionBar(
+                count = files.size,
+                files = files,
+                onSelectAll = {
+                    picked.clear()
+                    picked.addAll(open.sections.flatMap { it.files }.map { it.file.path }.distinct())
+                },
+                onClear = { picked.clear() },
+                onPlay = playList,
+                trash = files,
+                trashNote = "${files.size} video(s) move to the trash.",
+                properties = true,
+                onRenamed = onRenamed,
+                onChanged = { refresh++ },
+            )
+        }
+    }
     }
 
     editing?.let { movie ->
@@ -401,9 +457,11 @@ internal fun MoviesContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MovieCard(movie: Movie, onClick: () -> Unit) {
-    Backdrop(movie, Modifier.fillMaxWidth().height(168.dp).clickable(onClick = onClick)) {
+private fun MovieCard(movie: Movie, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val mark = if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.primary) else Modifier
+    Backdrop(movie, Modifier.fillMaxWidth().height(168.dp).combinedClickable(onClick = onClick, onLongClick = onLongClick).then(mark)) {
         Row(Modifier.fillMaxSize().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             PosterImage(movie, Modifier.width(96.dp).fillMaxHeight().clip(RoundedCornerShape(12.dp)))
             Column(Modifier.weight(1f)) {
@@ -430,7 +488,13 @@ private fun MovieCard(movie: Movie, onClick: () -> Unit) {
 }
 
 @Composable
-private fun MoviePage(movie: Movie, onBack: () -> Unit, onEdit: () -> Unit, onPlay: (MovieSection, MovieFile) -> Unit) {
+private fun MoviePage(
+    movie: Movie,
+    onBack: () -> Unit,
+    onEdit: () -> Unit,
+    picked: MutableList<String>,
+    onPlay: (MovieSection, MovieFile) -> Unit,
+) {
     val context = LocalContext.current
     remember { WatchStore.ensureLoaded(context) }
     Column(Modifier.fillMaxSize()) {
@@ -465,49 +529,110 @@ private fun MoviePage(movie: Movie, onBack: () -> Unit, onEdit: () -> Unit, onPl
             contentPadding = PaddingValues(bottom = 24.dp),
         ) {
             items(movie.sections, key = { it.folder.path + "|" + it.title }) { section ->
-                Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                    Text(
-                        text = DurationStore.total(section.files)?.let { "${section.heading} · ${lengthText(it)}" } ?: section.heading,
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    )
-                    // The numbers of the section as pills in one horizontal strip.
-                    LazyRow(
-                        state = rememberKeptListState("movies:strip:${section.folder.path}:${section.title}"),
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(section.files, key = { it.file.path }) { entry ->
-                            NumberPill(entry) { onPlay(section, entry) }
-                        }
-                    }
-                }
+                SectionStrip(
+                    section = section,
+                    current = null,
+                    selected = picked,
+                    onClick = { entry ->
+                        if (picked.isEmpty()) onPlay(section, entry) else picked.toggle(entry.file.path)
+                    },
+                    onLongClick = { entry -> picked.toggle(entry.file.path) },
+                )
             }
         }
     }
 }
 
-/** One episode, extra or recap as a pill. Watched ones are dimmed with a tick, started ones show how far. */
+/**
+ * The heading of one season, the extras or the recaps, and its pills in a horizontal strip. [current] is the video
+ * playing now, which starts in view.
+ */
 @Composable
-private fun NumberPill(entry: MovieFile, onClick: () -> Unit) {
+internal fun SectionStrip(
+    section: MovieSection,
+    current: String?,
+    selected: List<String>,
+    onClick: (MovieFile) -> Unit,
+    onLongClick: ((MovieFile) -> Unit)? = null,
+) {
+    val at = section.files.indexOfFirst { it.file.path == current }
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        Text(
+            text = DurationStore.total(section.files)?.let { "${section.heading} · ${lengthText(it)}" } ?: section.heading,
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        )
+        val state = if (current == null) {
+            rememberKeptListState("movies:strip:${section.folder.path}:${section.title}")
+        } else {
+            rememberLazyListState(initialFirstVisibleItemIndex = (at - 1).coerceAtLeast(0))
+        }
+        LaunchedEffect(at) {
+            // Moving on to the next one by itself keeps it on the screen.
+            if (at >= 0 && state.layoutInfo.visibleItemsInfo.none { it.index == at }) state.animateScrollToItem(at)
+        }
+        LazyRow(
+            state = state,
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(section.files, key = { it.file.path }) { entry ->
+                NumberPill(
+                    entry = entry,
+                    current = entry.file.path == current,
+                    selected = entry.file.path in selected,
+                    onClick = { onClick(entry) },
+                    onLongClick = onLongClick?.let { held -> { held(entry) } },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One episode, extra or recap as a pill, all the same size. Watched ones are dimmed with a tick, started ones show
+ * how far; the one playing is filled and the selected ones are ringed.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun NumberPill(entry: MovieFile, current: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)?) {
     val watch = WatchStore.get(entry.file.path)
     val watched = watch?.watched == true
     val progress = if (watch != null && !watched) watch.fraction else 0f
     val accent = MaterialTheme.colorScheme.primary
+    val ring = if (selected) Modifier.border(2.dp, accent, RoundedCornerShape(50)) else Modifier
     Box(
         Modifier
-            .alpha(if (watched) 0.5f else 1f)
+            .width(104.dp)
+            .height(40.dp)
+            .alpha(if (watched && !current && !selected) 0.5f else 1f)
             .clip(RoundedCornerShape(50))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(if (current) accent else MaterialTheme.colorScheme.surfaceVariant)
             .drawBehind {
-                if (progress > 0f) drawRect(accent.copy(alpha = 0.35f), size = GeoSize(size.width * progress, size.height))
+                if (progress > 0f && !current) {
+                    drawRect(accent.copy(alpha = 0.35f), size = GeoSize(size.width * progress, size.height))
+                }
             }
-            .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+            .then(ring)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(if (watched) entry.label + " ✓" else entry.label, style = MaterialTheme.typography.labelLarge)
+        Text(
+            if (watched) entry.label + " ✓" else entry.label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (current) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
+}
+
+/** The strips of the film that [folder] belongs to, as its page shows them. Blocking: call off the main thread. */
+internal fun movieStrips(folder: File): List<MovieSection> {
+    val scanned = scanMovies()
+    val own = scanned.firstOrNull { it.folder.path == folder.path } ?: return emptyList()
+    return showSections(groupByTitle(scanned).first { group -> own in group })
 }
 
 // ---------------------------------------------------------------------------------------------------------------

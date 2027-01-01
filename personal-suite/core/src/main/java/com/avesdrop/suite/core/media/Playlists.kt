@@ -1,5 +1,9 @@
 package com.avesdrop.suite.core.media
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.graphics.Color
 import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -200,9 +204,22 @@ fun AddToPlaylistDialog(
     )
 }
 
+/** What is picked on the playlists page: playlists in the list, or places in the open one, in the order picked. */
+class PlaylistSelection {
+    val lists = mutableStateListOf<String>()
+    val items = mutableStateListOf<Int>()
+
+    fun clear() {
+        lists.clear()
+        items.clear()
+    }
+}
+
 /**
  * The playlists page: the list of playlists, or (when [openId] is set) one playlist's items.
- * [itemRow] draws one item; [onPlay] gets the playlist and the index of the item to start from.
+ * [itemRow] draws one item; [onPlay] gets the playlist and the index of the item to start from. With [selection]
+ * a long press selects, and the caller shows what can be done with it; without, a playlist has a menu of its own.
+ * [showTitle] is off where the caller already names the page.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -214,6 +231,8 @@ fun PlaylistsPage(
     itemRow: @Composable (path: String) -> Unit,
     modifier: Modifier = Modifier,
     scrollKey: String = "video", // keeps the scroll positions of the video and music playlists apart
+    selection: PlaylistSelection? = null,
+    showTitle: Boolean = true,
 ) {
     val playlists = store.playlists
     val open = openId?.let { id -> playlists.firstOrNull { it.id == id } }
@@ -224,7 +243,11 @@ fun PlaylistsPage(
     Column(modifier.fillMaxSize()) {
         if (open == null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Playlists", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (showTitle) {
+                    Text("Playlists", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
                 IconAction(R.drawable.ic_s_add, "New playlist") { naming = true }
             }
             if (playlists.isEmpty()) {
@@ -241,7 +264,17 @@ fun PlaylistsPage(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .combinedClickable(onClick = { onOpenChange(playlist.id) }, onLongClick = { menu = true })
+                                .background(picked(selection?.lists?.contains(playlist.id) == true))
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selection != null && selection.lists.isNotEmpty()) {
+                                            selection.lists.toggle(playlist.id)
+                                        } else {
+                                            onOpenChange(playlist.id)
+                                        }
+                                    },
+                                    onLongClick = { if (selection != null) selection.lists.toggle(playlist.id) else menu = true },
+                                )
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -259,7 +292,11 @@ fun PlaylistsPage(
         } else {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconAction(R.drawable.ic_s_back, "Back to playlists") { onOpenChange(null) }
-                Text(open.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
+                if (showTitle) {
+                    Text(open.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
                 IconAction(R.drawable.ic_s_play, "Play", enabled = open.items.isNotEmpty()) { onPlay(open, 0) }
                 IconAction(R.drawable.ic_s_edit, "Rename") { renaming = open }
                 IconAction(R.drawable.ic_s_delete, "Delete") { deleting = open }
@@ -270,12 +307,19 @@ fun PlaylistsPage(
             }
             LazyColumn(Modifier.weight(1f), state = rememberKeptListState("playlists:$scrollKey:${open.id}")) {
                 itemsIndexed(open.items, key = { index, path -> "$index:$path" }) { index, path ->
+                    val selecting = selection != null && selection.items.isNotEmpty()
                     Row(
-                        Modifier.fillMaxWidth().combinedClickable(onClick = { onPlay(open, index) }, onLongClick = {}),
+                        Modifier
+                            .fillMaxWidth()
+                            .background(picked(selection?.items?.contains(index) == true))
+                            .combinedClickable(
+                                onClick = { if (selecting) selection?.items?.toggle(index) else onPlay(open, index) },
+                                onLongClick = { selection?.items?.toggle(index) },
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) { itemRow(path) }
-                        IconAction(R.drawable.ic_s_close, "Remove") { store.removeAt(open.id, index) }
+                        if (!selecting) IconAction(R.drawable.ic_s_close, "Remove") { store.removeAt(open.id, index) }
                     }
                 }
             }
@@ -322,3 +366,11 @@ fun PlaylistsPage(
         )
     }
 }
+
+private fun <T> MutableList<T>.toggle(item: T) {
+    if (!remove(item)) add(item)
+}
+
+@Composable
+private fun picked(selected: Boolean): Color =
+    if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent

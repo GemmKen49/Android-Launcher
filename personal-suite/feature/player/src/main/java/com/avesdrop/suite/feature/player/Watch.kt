@@ -60,6 +60,20 @@ internal object WatchStore {
         save(context)
     }
 
+    /** Marks [paths] as watched, or forgets that they were, along with how far they got. */
+    fun setWatched(context: Context, paths: List<String>, watched: Boolean) {
+        ensureLoaded(context)
+        for (path in paths) {
+            if (watched) {
+                val duration = entries[path]?.durationMs?.takeIf { it > 0 } ?: 1L
+                entries[path] = WatchEntry(duration, duration)
+            } else {
+                entries.remove(path)
+            }
+        }
+        save(context)
+    }
+
     /** After one video was renamed: its progress follows it. */
     fun replacePath(context: Context, oldPath: String, newPath: String) {
         ensureLoaded(context)

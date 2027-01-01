@@ -93,7 +93,6 @@ internal fun VideoStage(
     minimizable: Boolean,
     rotation: Rotation,
     full: Boolean,
-    canFill: Boolean,
     onLeave: () -> Unit,
     onRotation: (Rotation) -> Unit,
     onFill: () -> Unit,
@@ -247,7 +246,7 @@ internal fun VideoStage(
                         when (menu) {
                             GearPage.Main -> {
                                 MenuEntry("Playback speed: " + speedText(speed)) { menu = GearPage.Speed }
-                                if (canFill) MenuEntry("Rotation: " + rotation.label) { menu = GearPage.Rotate }
+                                MenuEntry("Rotation: " + rotation.label) { menu = GearPage.Rotate }
                                 if (textTracks.isNotEmpty()) MenuEntry("Subtitles") { menu = GearPage.Subtitles }
                                 if (audioTracks.size > 1) MenuEntry("Audio track") { menu = GearPage.Audio }
                                 MenuEntry("Media info") {
@@ -339,13 +338,11 @@ internal fun VideoStage(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    if (canFill) {
-                        ControlButton(
-                            if (full) CoreR.drawable.ic_s_fullscreen_exit else CoreR.drawable.ic_s_fullscreen,
-                            if (full) "Leave full screen" else "Full screen",
-                            onClick = onFill,
-                        )
-                    }
+                    ControlButton(
+                        if (full) CoreR.drawable.ic_s_fullscreen_exit else CoreR.drawable.ic_s_fullscreen,
+                        if (full) "Leave full screen" else "Full screen",
+                        onClick = onFill,
+                    )
                 }
                 Slider(
                     value = dragged ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f,

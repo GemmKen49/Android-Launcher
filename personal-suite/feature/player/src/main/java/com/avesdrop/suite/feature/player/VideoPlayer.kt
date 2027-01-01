@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
@@ -106,6 +107,9 @@ private fun resolveQueue(context: Context, page: PlayingPage, library: List<Vide
             val rest = src.removePrefix("movie:")
             movieSectionPaths(File(rest.substringBefore('|')), rest.substringAfter('|', "Episodes"))
         }
+        // Videos picked by hand, played in the order they were picked.
+        src.startsWith("list:") || src.startsWith("movielist:") ->
+            src.substringAfter(':').split('\n').filter { File(it).exists() }
         src.startsWith("playlist:") ->
             PlaylistStore.get(context, "video").get(src.removePrefix("playlist:"))?.items.orEmpty().filter { File(it).exists() }
         else -> folderPaths(File(page.start))
@@ -130,17 +134,13 @@ private tailrec fun Context.findComponentActivity(): ComponentActivity? = when (
 }
 
 /** Whether a video can be kept as a bar at the bottom. Films are just closed. */
-internal val PlayingPage.minimizable: Boolean get() = !src.startsWith("movie:")
+internal val PlayingPage.minimizable: Boolean get() = !src.startsWith("movie")
 
-/**
- * A playing tab: the video, its queue (the folder or playlist it was opened from) and the subtitles paired by name.
- * [insets] = the tab fills the whole window, so it keeps clear of the system bars itself.
- */
+/** The playing page: the video, its queue (what it was opened from) and the subtitles paired by name. */
 @Composable
 internal fun PlayingContent(
     page: PlayingPage,
     focused: Boolean,
-    insets: Boolean,
     onUpdate: (PlayingPage) -> Unit,
     onBack: () -> Unit,
     onMinimize: (PlayingPage) -> Unit,
@@ -157,7 +157,7 @@ internal fun PlayingContent(
         BackHandler(enabled = focused) { if (page.minimizable) onMinimize(page) else onBack() }
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
     } else {
-        VideoSurface(queue, page, focused, insets, onUpdate, onBack, onMinimize, onReload = { revision++ })
+        VideoSurface(queue, page, focused, onUpdate, onBack, onMinimize, onReload = { revision++ })
     }
 }
 
@@ -166,7 +166,6 @@ private fun VideoSurface(
     queue: PreparedQueue,
     page: PlayingPage,
     focused: Boolean,
-    insets: Boolean,
     onUpdate: (PlayingPage) -> Unit,
     onBack: () -> Unit,
     onMinimize: (PlayingPage) -> Unit,
@@ -310,28 +309,25 @@ private fun VideoSurface(
     var fill by rememberSaveable { mutableStateOf(false) }
     var upright by rememberSaveable { mutableStateOf(false) } // the phone is sideways, but the page was asked for
     val sideways = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val full = insets && (fill || (rotation == Rotation.Phone && sideways && !upright))
+    val full = fill || (rotation == Rotation.Phone && sideways && !upright)
     val controls = remember { mutableStateOf(false) } // the video starts with nothing over it
     var infoOpen by rememberSaveable { mutableStateOf(false) }
     var mediaInfo by remember { mutableStateOf<PlayRequest?>(null) }
 
-    if (insets) {
-        // Only when the player fills the window; in split view the window stays as it is.
-        RequestOrientation(
-            when {
-                rotation == Rotation.Phone && !upright -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                !fill -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                rotation == Rotation.Video ->
-                    if (wide && appearance.videoAutoRotate) {
-                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                    } else {
-                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    }
-                else -> rotation.screen
-            },
-        )
-        SystemBarsHidden(full && appearance.viewerImmersive && !controls.value)
-    }
+    RequestOrientation(
+        when {
+            rotation == Rotation.Phone && !upright -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            !fill -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            rotation == Rotation.Video ->
+                if (wide && appearance.videoAutoRotate) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+            else -> rotation.screen
+        },
+    )
+    SystemBarsHidden(full && appearance.viewerImmersive && !controls.value)
 
     val path = queue.paths.getOrNull(index) ?: page.cur
     val title = File(path).nameWithoutExtension
@@ -340,7 +336,7 @@ private fun VideoSurface(
         Modifier
             .fillMaxSize()
             .background(if (full) Color.Black else MaterialTheme.colorScheme.surface)
-            .then(if (insets && !full) Modifier.windowInsetsPadding(WindowInsets.systemBars) else Modifier),
+            .then(if (!full) Modifier.windowInsetsPadding(WindowInsets.systemBars) else Modifier),
     ) {
         VideoStage(
             player = player,
@@ -354,7 +350,6 @@ private fun VideoSurface(
             minimizable = page.minimizable,
             rotation = rotation,
             full = full,
-            canFill = insets,
             onLeave = ::leave,
             onRotation = { picked ->
                 rotation = picked
@@ -419,6 +414,28 @@ private fun VideoSurface(
                         onReload()
                     },
                 )
+            } else if (page.src.startsWith("movie:")) {
+                MovieStrips(
+                    folder = File(page.src.removePrefix("movie:").substringBefore('|')),
+                    current = path,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { section, file ->
+                    val picked = file.file.path
+                    val here = queue.paths.indexOf(picked)
+                    if (here >= 0) {
+                        if (here != player.currentMediaItemIndex) {
+                            player.seekTo(here, 0L)
+                            player.play()
+                        }
+                    } else {
+                        // Another strip: its videos become the queue.
+                        player.pause()
+                        val left = snapshot()
+                        skipSave[0] = true
+                        val src = "movie:" + section.folder.path + "|" + section.title
+                        latestUpdate(left.copy(src = src, start = picked, cur = picked, pos = 0L, play = true))
+                    }
+                }
             } else {
                 QueueList(queue, index, Modifier.weight(1f).fillMaxWidth()) { picked ->
                     if (picked != player.currentMediaItemIndex) {
@@ -431,6 +448,24 @@ private fun VideoSurface(
     }
 
     mediaInfo?.let { request -> PlayerInfoDialog(request, player.currentTracks) { mediaInfo = null } }
+}
+
+/** The film's seasons, extras and recaps under its video, the one playing filled in. */
+@Composable
+private fun MovieStrips(
+    folder: File,
+    current: String,
+    modifier: Modifier,
+    onPick: (MovieSection, MovieFile) -> Unit,
+) {
+    val sections by produceState(emptyList<MovieSection>(), folder.path) {
+        value = withContext(Dispatchers.IO) { movieStrips(folder) }
+    }
+    LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
+        items(sections, key = { it.folder.path + "|" + it.title }) { section ->
+            SectionStrip(section, current, selected = emptyList(), onClick = { onPick(section, it) })
+        }
+    }
 }
 
 @Composable

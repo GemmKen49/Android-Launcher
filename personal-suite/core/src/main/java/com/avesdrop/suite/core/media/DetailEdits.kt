@@ -151,7 +151,7 @@ private fun trackCount(file: File): Int {
 private const val SCAN_WAIT_MS = 3000L
 
 /** Has the media library read these paths again, and waits for it a moment so lists are right when reloaded. */
-internal suspend fun rescanFiles(context: Context, paths: List<String>) {
+suspend fun rescanFiles(context: Context, paths: List<String>) {
     withTimeoutOrNull(SCAN_WAIT_MS) {
         suspendCancellableCoroutine<Unit> { waiting ->
             val left = AtomicInteger(paths.size)
