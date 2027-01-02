@@ -44,8 +44,9 @@ internal data class DocTab(val path: String?, val page: Int) {
     }
 }
 
+/** The window PDFs open in: its tabs, apart from the Documents home. */
 @Composable
-fun DocumentsScreen(
+internal fun DocumentViewerScreen(
     hasAccess: Boolean,
     onRequestAccess: () -> Unit,
     onAllTabsClosed: () -> Unit,
@@ -63,7 +64,7 @@ fun DocumentsScreen(
 @Composable
 private fun DocumentsShell(onAllTabsClosed: () -> Unit, openRequest: String?, onOpenRequestHandled: () -> Unit) {
     val controller = rememberTabsController(
-        key = "documents",
+        key = SESSION,
         newTabData = { "" },
         onAllClosed = onAllTabsClosed,
     )
@@ -120,9 +121,12 @@ private fun DocumentPane(tab: Tab, controller: TabsController) {
     }
 }
 
-private data class PdfEntry(val path: String, val name: String, val size: Long)
+/** The saved tabs of the viewer window; the home shows them under "Continue". */
+internal const val SESSION = "documents"
 
-private fun findPdfs(context: Context): List<PdfEntry> {
+internal data class PdfEntry(val path: String, val name: String, val size: Long)
+
+internal fun findPdfs(context: Context): List<PdfEntry> {
     val result = mutableListOf<PdfEntry>()
     val projection = arrayOf(
         MediaStore.Files.FileColumns.DATA,
@@ -149,39 +153,5 @@ private fun findPdfs(context: Context): List<PdfEntry> {
 private fun PdfPicker(onPick: (String) -> Unit) {
     val context = LocalContext.current
     val pdfs by produceState<List<PdfEntry>?>(null) { value = withContext(Dispatchers.IO) { findPdfs(context) } }
-    var filter by remember { mutableStateOf("") }
-
-    Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = filter,
-            onValueChange = { filter = it },
-            singleLine = true,
-            placeholder = { Text("Find a PDF") },
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-        )
-        val list = pdfs
-        when {
-            list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            list.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No PDFs found") }
-            else -> {
-                val shown = remember(list, filter) { list.filter { it.name.contains(filter, ignoreCase = true) } }
-                LazyColumn(Modifier.fillMaxSize(), state = rememberKeptListState(if (filter.isEmpty()) "documents:list" else null)) {
-                    items(shown, key = { it.path }) { pdf ->
-                        Column(
-                            Modifier.fillMaxWidth().clickable { onPick(pdf.path) }.padding(horizontal = 16.dp, vertical = 10.dp),
-                        ) {
-                            Text(pdf.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                text = "${Formatter.formatShortFileSize(context, pdf.size)} · ${File(pdf.path).parent.orEmpty()}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
+    PdfList(pdfs, "documents:picker", onPick)
 }

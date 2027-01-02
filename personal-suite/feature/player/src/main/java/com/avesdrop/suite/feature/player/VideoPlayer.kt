@@ -2,6 +2,9 @@
 
 package com.avesdrop.suite.feature.player
 
+import com.avesdrop.suite.core.prefs.SuitePrefs
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
@@ -179,6 +182,7 @@ private fun VideoSurface(
     val latestUpdate by rememberUpdatedState(onUpdate)
 
     val appearance = LocalAppearance.current
+    val scope = rememberCoroutineScope()
     val player = remember(queue) {
         ExoPlayer.Builder(context).build().also { exo ->
             // Subtitle files usually have no language tag, so let such tracks be picked. The setting decides
@@ -225,6 +229,9 @@ private fun VideoSurface(
             if (player.isPlaying) save()
         }
     }
+
+    // With autoplay off, playback stops at the end of each video; play then goes on.
+    LaunchedEffect(player, appearance.videoAutoplay) { player.pauseAtEndOfMediaItems = !appearance.videoAutoplay }
 
     // Leaving the app pauses the video.
     val activity = remember(context) { context.findComponentActivity() }
@@ -280,6 +287,12 @@ private fun VideoSurface(
                     } else {
                         WatchStore.record(context, leftPath, oldPosition.positionMs, lastDuration[0])
                     }
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                    queue.paths.getOrNull(player.currentMediaItemIndex)?.let { WatchStore.markWatched(context, it) }
                 }
             }
 
@@ -351,6 +364,10 @@ private fun VideoSurface(
             error = error,
             minimizable = page.minimizable && !standalone,
             rotation = rotation,
+            autoplay = appearance.videoAutoplay,
+            onAutoplay = { on ->
+                scope.launch { SuitePrefs.get(context).setAppearance(appearance.copy(videoAutoplay = on)) }
+            },
             full = full,
             onLeave = ::leave,
             onRotation = { picked ->

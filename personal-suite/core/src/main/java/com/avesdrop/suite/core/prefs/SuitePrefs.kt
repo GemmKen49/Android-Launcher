@@ -91,6 +91,7 @@ class SuitePrefs private constructor(private val store: DataStore<Preferences>) 
             galleryGap = (p[A_GALLERY_GAP] ?: d.galleryGap).coerceIn(0, 8),
             viewerImmersive = p[A_VIEWER_IMMERSIVE] ?: d.viewerImmersive,
             videoAutoRotate = p[A_VIDEO_AUTO_ROTATE] ?: d.videoAutoRotate,
+            videoAutoplay = p[A_VIDEO_AUTOPLAY] ?: d.videoAutoplay,
             seekSeconds = p[A_SEEK_SECONDS] ?: d.seekSeconds,
             subtitlesDefaultOn = p[A_SUBTITLES_ON] ?: d.subtitlesDefaultOn,
             lyricsScale = (p[A_LYRICS_SCALE] ?: d.lyricsScale).coerceIn(70, 200),
@@ -202,6 +203,7 @@ class SuitePrefs private constructor(private val store: DataStore<Preferences>) 
             p[A_GALLERY_GAP] = a.galleryGap
             p[A_VIEWER_IMMERSIVE] = a.viewerImmersive
             p[A_VIDEO_AUTO_ROTATE] = a.videoAutoRotate
+            p[A_VIDEO_AUTOPLAY] = a.videoAutoplay
             p[A_SEEK_SECONDS] = a.seekSeconds
             p[A_SUBTITLES_ON] = a.subtitlesDefaultOn
             p[A_LYRICS_SCALE] = a.lyricsScale
@@ -257,6 +259,7 @@ class SuitePrefs private constructor(private val store: DataStore<Preferences>) 
         private val A_GALLERY_GAP = intPreferencesKey("a_gallery_gap")
         private val A_VIEWER_IMMERSIVE = booleanPreferencesKey("a_viewer_immersive")
         private val A_VIDEO_AUTO_ROTATE = booleanPreferencesKey("a_video_auto_rotate")
+        private val A_VIDEO_AUTOPLAY = booleanPreferencesKey("a_video_autoplay")
         private val A_SEEK_SECONDS = intPreferencesKey("a_seek_seconds")
         private val A_SUBTITLES_ON = booleanPreferencesKey("a_subtitles_on")
         private val A_LYRICS_SCALE = intPreferencesKey("a_lyrics_scale")

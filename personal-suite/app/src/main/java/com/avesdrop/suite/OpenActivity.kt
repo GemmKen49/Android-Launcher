@@ -1,5 +1,8 @@
 package com.avesdrop.suite
 
+import android.os.Environment
+import android.media.MediaScannerConnection
+import com.avesdrop.suite.feature.workspace.OpenedWorkspaceActivity
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -127,9 +130,11 @@ private fun unused(folder: File, name: String): File {
     return target
 }
 
-private suspend fun Context.copy(item: Incoming, folder: File): File {
-    val target = unused(folder, item.name)
-    val input = contentResolver.openInputStream(item.uri) ?: throw IOException("nothing to read")
+private suspend fun Context.copy(item: Incoming, folder: File): File =
+    unused(folder, item.name).also { copyInto(item.uri, it) }
+
+private suspend fun Context.copyInto(uri: Uri, target: File) {
+    val input = contentResolver.openInputStream(uri) ?: throw IOException("nothing to read")
     input.use { from ->
         target.outputStream().use { to ->
             val buffer = ByteArray(1 shl 16)
@@ -141,8 +146,14 @@ private suspend fun Context.copy(item: Incoming, folder: File): File {
             }
         }
     }
-    return target
 }
+
+/** The media kinds Workspace can put on a timeline. */
+private val EDITABLE = setOf(Kind.Video, Kind.Audio, Kind.Image)
+
+/** A project keeps pointing at its files, so one that can't be traced is saved where it will stay: Downloads. */
+private fun downloadsFolder(): File =
+    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
 
 /**
  * Takes what other apps send with "Open with" or "Share" and shows it in a temporary window of the matching kind.
@@ -178,16 +189,48 @@ class OpenActivity : ComponentActivity() {
         }
     }
 
+    /** Starts a Workspace project from [items]. Blocking work: call off the main thread. */
+    private suspend fun edit(items: List<Incoming>, sent: Int): String? {
+        if (items.isEmpty()) return "Workspace can't edit this file"
+        val made = mutableListOf<File>()
+        var done = false
+        try {
+            val files = items.map { item ->
+                realFile(item.uri) ?: run {
+                    val folder = downloadsFolder()
+                    // Recorded before it is filled, so that a cancelled copy is removed too.
+                    val target = unused(folder, item.name).also { made += it }
+                    copyInto(item.uri, target)
+                    target
+                }
+            }
+            if (made.isNotEmpty()) {
+                MediaScannerConnection.scanFile(applicationContext, made.map { it.path }.toTypedArray(), null, null)
+            }
+            withContext(Dispatchers.Main) { startOpened(OpenedWorkspaceActivity::class.java, files, false) }
+            done = true
+        } finally {
+            if (!done) made.forEach { it.delete() }
+        }
+        return when {
+            made.isNotEmpty() -> "Saved a copy to Downloads for the project"
+            items.size < sent -> "Added ${items.size} of $sent"
+            else -> null
+        }
+    }
+
     /** Returns what went wrong, or null. */
     @Suppress("DEPRECATION")
     private suspend fun open(request: Intent): String? {
         val uris: List<Uri> = when (request.action) {
-            Intent.ACTION_VIEW -> listOfNotNull(request.data)
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> listOfNotNull(request.data)
             Intent.ACTION_SEND -> listOfNotNull(request.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
             Intent.ACTION_SEND_MULTIPLE -> request.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
             else -> emptyList()
         }
         val sentText = request.getCharSequenceExtra(Intent.EXTRA_TEXT)
+        // Picked "Workspace" in the chooser (or asked to edit): edit the files instead of showing them.
+        val editing = request.action == Intent.ACTION_EDIT || request.component?.className?.endsWith(".OpenWorkspace") == true
         var copies: File? = null
         var kept = false
         try {
@@ -201,6 +244,7 @@ class OpenActivity : ComponentActivity() {
                     return@withContext null
                 }
                 val found = uris.filter { allowed(it) }.mapNotNull { describe(it, request.type) }
+                if (editing) return@withContext edit(found.filter { it.kind in EDITABLE }, uris.size)
                 val kind = found.firstOrNull()?.kind ?: return@withContext "Can't open this kind of file"
                 val items = found.filter { it.kind == kind }
                 val real = items.map { realFile(it.uri) }

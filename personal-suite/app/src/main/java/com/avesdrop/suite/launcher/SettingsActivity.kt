@@ -159,14 +159,16 @@ class SettingsActivity : ComponentActivity() {
     }
 }
 
-private enum class SettingsTab(val label: String) {
-    General("General"),
-    Launcher("Launcher"),
-    File("File"),
-    Gallery("Images"),
-    Media("Media"),
-    Document("Document"),
-    Terminal("Terminal"),
+private enum class SettingsTab(val label: String, val summary: String) {
+    General("General", "Default launcher, theme, reset"),
+    Launcher("Launcher", "Wallpaper, clock, dock, app drawer, widgets, hidden apps"),
+    File("Files", "Hidden files, sorting, names, double tap"),
+    Gallery("Images", "Photo grid, viewing"),
+    Videos("Videos", "Autoplay, rotation, subtitles, skip step"),
+    Music("Music", "Home screen player, lyrics size"),
+    Workspace("Workspace", "Video picker"),
+    Document("Documents", "Nothing to set yet"),
+    Terminal("Terminal", "Nothing to set yet"),
 }
 
 private enum class LauncherPage(val label: String, val summary: String) {
@@ -218,27 +220,37 @@ private fun SettingsScreen(
         )
     }
 
-    var tab by rememberSaveable { mutableStateOf(SettingsTab.General) }
+    var tab by rememberSaveable { mutableStateOf<SettingsTab?>(null) } // null is the list of folders
     var page by rememberSaveable { mutableStateOf<LauncherPage?>(null) }
 
-    BackHandler(enabled = tab == SettingsTab.Launcher && page != null) { page = null }
+    BackHandler(enabled = tab != null) {
+        if (page != null) page = null else tab = null
+    }
 
     Scaffold { padding ->
         Column(Modifier.padding(padding)) {
-            Text(
-                text = "Settings",
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.padding(start = 24.dp, top = 16.dp, bottom = 4.dp),
-            )
-            SettingsTabBar(selected = tab, onSelect = { tab = it })
+            val open = tab
+            // The pages inside Launcher have headers of their own.
+            if (open == null) {
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.padding(start = 24.dp, top = 16.dp, bottom = 4.dp),
+                )
+            } else if (open != SettingsTab.Launcher || page == null) {
+                Box(Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp)) { DetailHeader(open.label) { tab = null } }
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (tab) {
                     SettingsTab.General -> GeneralPage(isDefaultHome, onRequestDefault, onOpenDefaultAppsSettings, editor)
                     SettingsTab.Launcher -> LauncherSettings(page, { page = it }, editor, widgetHost, onAddWidget)
                     SettingsTab.File -> FilePage()
                     SettingsTab.Gallery -> GalleryPage(editor)
-                    SettingsTab.Media -> MediaPage(editor)
-                    else -> PlaceholderPage(tab.label)
+                    SettingsTab.Videos -> VideosPage(editor)
+                    SettingsTab.Music -> MusicPage(editor)
+                    SettingsTab.Workspace -> WorkspacePage()
+                    SettingsTab.Document, SettingsTab.Terminal -> PlaceholderPage(tab?.label.orEmpty())
+                    null -> FolderList { tab = it }
                 }
             }
         }
@@ -246,36 +258,26 @@ private fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsTabBar(selected: SettingsTab, onSelect: (SettingsTab) -> Unit) {
+private fun FolderList(onOpen: (SettingsTab) -> Unit) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp)) {
+        items(SettingsTab.entries) { entry -> FolderRow(entry.label, entry.summary) { onOpen(entry) } }
+    }
+}
+
+/** A line that opens something: its name, what is inside, and an arrow. */
+@Composable
+private fun FolderRow(label: String, summary: String, onClick: () -> Unit) {
     Column {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp),
-        ) {
-            SettingsTab.entries.forEach { tab ->
-                val isSelected = tab == selected
-                Column(
-                    modifier = Modifier
-                        .clickable { onSelect(tab) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = tab.label,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Box(
-                        Modifier
-                            .height(2.dp)
-                            .width(24.dp)
-                            .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent),
-                    )
-                }
+        Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 14.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(label, style = MaterialTheme.typography.titleMedium)
+                Text("›", style = MaterialTheme.typography.titleMedium)
             }
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         HorizontalDivider()
     }
@@ -587,27 +589,16 @@ private fun LauncherSettings(
     onAddWidget: (AppWidgetProviderInfo) -> Unit,
 ) {
     when (page) {
-        null -> LazyColumn(contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp)) {
-            items(LauncherPage.entries) { entry ->
-                Column {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { onPage(entry) }
-                            .padding(vertical = 14.dp),
-                    ) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(entry.label, style = MaterialTheme.typography.titleMedium)
-                            Text("›", style = MaterialTheme.typography.titleMedium)
-                        }
-                        Text(
-                            text = entry.summary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+        null -> {
+            val context = LocalContext.current
+            LazyColumn(contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp)) {
+                item {
+                    FolderRow("Wallpaper", "Change the home screen wallpaper") {
+                        // Android's own picker, with whichever wallpaper apps are installed.
+                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Change wallpaper"))
                     }
-                    HorizontalDivider()
                 }
+                items(LauncherPage.entries) { entry -> FolderRow(entry.label, entry.summary) { onPage(entry) } }
             }
         }
         LauncherPage.Clock -> ClockPage(editor) { onPage(null) }
@@ -987,24 +978,15 @@ private fun GalleryPage(editor: Editor) {
 }
 
 @Composable
-private fun MediaPage(editor: Editor) {
+private fun VideosPage(editor: Editor) {
     val a = editor.draft
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val prefs = remember { SuitePrefs.get(context) }
-    val wp by prefs.workspacePrefs.collectAsState(initial = WorkspacePrefs())
-
-    fun update(change: WorkspacePrefs.() -> WorkspacePrefs) {
-        scope.launch { prefs.setWorkspacePrefs(wp.change()) }
-    }
-
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { SectionTitle("Video player") }
+        item { SwitchRow("Play the next video when one ends", a.videoAutoplay) { editor.set { copy(videoAutoplay = it) } } }
         item { SwitchRow("Turn the screen to fit each video", a.videoAutoRotate) { editor.set { copy(videoAutoRotate = it) } } }
-        item { SwitchRow("Full-screen: hide the status bar with the controls", a.viewerImmersive) { editor.set { copy(viewerImmersive = it) } } }
+        item { SwitchRow("Full-screen: hide the status bar with the controls (shared with Images)", a.viewerImmersive) { editor.set { copy(viewerImmersive = it) } } }
         item { SwitchRow("Switch on subtitles found next to a video", a.subtitlesDefaultOn) { editor.set { copy(subtitlesDefaultOn = it) } } }
         item { Text("Rewind / fast-forward step", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         item {
@@ -1018,7 +1000,16 @@ private fun MediaPage(editor: Editor) {
                 }
             }
         }
-        item { SectionTitle("Music player") }
+    }
+}
+
+@Composable
+private fun MusicPage(editor: Editor) {
+    val a = editor.draft
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         item {
             SliderRow(
                 "Position on the home screen", a.musicStripY.toFloat(), 0f..100f, { "${it.roundToInt()}%" },
@@ -1031,7 +1022,25 @@ private fun MediaPage(editor: Editor) {
                 { v -> editor.edit { copy(lyricsScale = (v / 10f).roundToInt() * 10) } }, editor::commit, steps = 12,
             )
         }
-        item { SectionTitle("Workspace video picker") }
+    }
+}
+
+@Composable
+private fun WorkspacePage() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { SuitePrefs.get(context) }
+    val wp by prefs.workspacePrefs.collectAsState(initial = WorkspacePrefs())
+
+    fun update(change: WorkspacePrefs.() -> WorkspacePrefs) {
+        scope.launch { prefs.setWorkspacePrefs(wp.change()) }
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item { SectionTitle("Video picker") }
         item { Text("Cards across", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

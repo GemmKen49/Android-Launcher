@@ -13,6 +13,17 @@
             android:windowSoftInputMode="adjustResize"
             android:taskAffinity="com.avesdrop.suite.workspace"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode" />
+
+        <!-- A temporary window for files sent by another app; started only by the app's own OpenActivity. -->
+        <activity android:screenOrientation="portrait"
+            android:name=".OpenedWorkspaceActivity"
+            android:exported="false"
+            android:icon="@drawable/ic_workspace"
+            android:label="@string/feature_workspace_label"
+            android:autoRemoveFromRecents="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
+            android:taskAffinity="com.avesdrop.suite.opened" />
     </application>
 
 </manifest>

@@ -147,6 +147,25 @@
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity-alias>
+
+        <activity-alias
+            android:name=".OpenWorkspace"
+            android:targetActivity=".OpenActivity"
+            android:exported="true"
+            android:icon="@drawable/ic_workspace"
+            android:label="@string/feature_workspace_label">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/ogg" />
+            </intent-filter>
+        </activity-alias>
     </application>
 
 </manifest>

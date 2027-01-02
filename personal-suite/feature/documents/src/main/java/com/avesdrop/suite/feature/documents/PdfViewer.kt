@@ -1,5 +1,15 @@
 package com.avesdrop.suite.feature.documents
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -157,6 +167,8 @@ internal fun PdfViewer(file: File, startPage: Int, onPageChanged: (Int) -> Unit,
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var renderZoom by remember { mutableFloatStateOf(1f) }
     var selection by remember { mutableStateOf<Selection?>(null) }
+    var selecting by remember { mutableStateOf(false) } // a finger is on the text or on a selection handle
+    val place = remember { SelectionPlace() }
 
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -252,34 +264,49 @@ internal fun PdfViewer(file: File, startPage: Int, onPageChanged: (Int) -> Unit,
         scope.launch { listState.animateScrollToItem(hits[hitIndex].page) }
     }
 
+    BackHandler(enabled = selection != null) { selection = null }
+    // The selected words, once read; the menu waits until the finger is lifted.
+    val picked by produceState<Pair<Selection, String>?>(null, selection) {
+        val current = selection
+        value = if (current == null) null else current to pdf.substring(current.page, current.start, current.length)
+    }
+    picked?.takeIf { it.first == selection && !selecting && it.second.isNotBlank() }?.let { (chosen, text) ->
+        SelectionMenu(
+            text = text,
+            place = place,
+            moved = { listOf(place.version, zoom, offsetX, offsetY, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) },
+            onCopy = {
+                copyText(context, text)
+                selection = null
+            },
+            onShare = {
+                shareText(context, text)
+                selection = null
+            },
+            onSelectAll = {
+                scope.launch {
+                    val length = pdf.pageText(chosen.page).length
+                    if (length > 0) selection = Selection(chosen.page, 0, length - 1)
+                }
+            },
+            onFind = {
+                query = text.trim()
+                selection = null
+                searching = true
+                runSearch(query)
+            },
+            onDismiss = { selection = null },
+        )
+    }
+
     Column(modifier.fillMaxSize()) {
-        // Toolbar: selection actions, search, or the plain page bar.
-        val selected = selection
+        // Toolbar: search, or the plain page bar.
         Surface(tonalElevation = 2.dp) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 when {
-                    selected != null -> {
-                        Text("Selected text", Modifier.weight(1f).padding(start = 8.dp))
-                        TextButton(onClick = {
-                            scope.launch {
-                                val text = pdf.substring(selected.page, selected.start, selected.length)
-                                copyText(context, text)
-                                selection = null
-                            }
-                        }) { Text("Copy") }
-                        TextButton(onClick = {
-                            scope.launch {
-                                query = pdf.substring(selected.page, selected.start, selected.length).trim()
-                                selection = null
-                                searching = true
-                                runSearch(query)
-                            }
-                        }) { Text("Search") }
-                        TextButton(onClick = { selection = null }) { Text("✕") }
-                    }
                     searching -> {
                         OutlinedTextField(
                             value = query,
@@ -325,7 +352,7 @@ internal fun PdfViewer(file: File, startPage: Int, onPageChanged: (Int) -> Unit,
                 .clipToBounds()
                 .onSizeChanged { viewport = it }
                 .viewportGestures(
-                    isZoomed = { zoom > 1.01f },
+                    isZoomed = { zoom > 1.01f && !selecting }, // dragging over text selects, it does not pan
                     onTransform = { centroid, pan, factor -> transform(centroid, pan, factor) },
                     onPanSideways = { dx -> transform(Offset.Zero, Offset(dx, 0f), 1f) },
                 ),
@@ -358,6 +385,10 @@ internal fun PdfViewer(file: File, startPage: Int, onPageChanged: (Int) -> Unit,
                         selection = selection?.takeIf { it.page == index },
                         hits = hitsByPage[index].orEmpty(),
                         currentHit = hits.getOrNull(hitIndex)?.takeIf { it.page == index },
+                        place = place,
+                        hasSelection = { selection != null },
+                        isSelecting = { selecting },
+                        onSelecting = { selecting = it },
                         onSelect = { selection = it },
                         onClear = { selection = null },
                         onDoubleTap = { zoomAboutCentre(if (zoom > 1.05f) 1f else 2.5f) },
@@ -408,6 +439,10 @@ private fun PdfPageView(
     selection: Selection?,
     hits: List<Hit>,
     currentHit: Hit?,
+    place: SelectionPlace,
+    hasSelection: () -> Boolean,
+    isSelecting: () -> Boolean,
+    onSelecting: (Boolean) -> Unit,
     onSelect: (Selection) -> Unit,
     onClear: () -> Unit,
     onDoubleTap: () -> Unit,
@@ -454,6 +489,7 @@ private fun PdfPageView(
     val latestRw by rememberUpdatedState(rw)
     val latestRh by rememberUpdatedState(rh)
     val latestSelection by rememberUpdatedState(selection)
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var anchorStart by remember { mutableIntStateOf(-1) }
     var anchorEnd by remember { mutableIntStateOf(-1) }
 
@@ -470,15 +506,18 @@ private fun PdfPageView(
             .aspectRatio(size.width / size.height)
             .background(Color.White)
             .onSizeChanged { boxSize = it }
+            .onGloballyPositioned { coordinates = it }
             .pointerInput(index) {
                 detectTapGestures(
-                    onTap = { if (latestSelection != null) onClear() },
+                    onTap = { if (hasSelection()) onClear() },
                     onDoubleTap = { onDoubleTap() },
                 )
             }
             .pointerInput(index) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { offset ->
+                        if (isSelecting()) return@detectDragGesturesAfterLongPress // a handle is being held
+                        onSelecting(true)
                         scope.launch {
                             val char = charAtTouch(offset)
                             if (char >= 0) {
@@ -491,6 +530,8 @@ private fun PdfPageView(
                             }
                         }
                     },
+                    onDragEnd = { onSelecting(false) },
+                    onDragCancel = { onSelecting(false) },
                     onDrag = { change, _ ->
                         change.consume()
                         val offset = change.position
@@ -532,5 +573,94 @@ private fun PdfPageView(
                 }
             }
         }
+
+        if (selection != null && selectionRects.isNotEmpty() && boxSize.width > 0) {
+            val scale = boxSize.width.toFloat() / rw
+            val first = selectionRects.first()
+            val last = selectionRects.last()
+            SideEffect {
+                place.update(
+                    coordinates,
+                    androidx.compose.ui.geometry.Rect(
+                        selectionRects.minOf { it.left } * scale, first.top * scale,
+                        selectionRects.maxOf { it.right } * scale, last.bottom * scale,
+                    ),
+                )
+            }
+            listOf(true, false).forEach { atStart ->
+                val line = if (atStart) first else last
+                SelectionHandle(
+                    point = Offset((if (atStart) line.left else line.right) * scale, line.bottom * scale),
+                    lineHeight = line.height() * scale,
+                    zoom = renderZoom,
+                    onHold = onSelecting,
+                    // The other end stays where it was when the drag began.
+                    anchor = { latestSelection?.let { if (atStart) it.end else it.start } ?: -1 },
+                    onDragTo = { at, fixed ->
+                        val char = charAtTouch(at)
+                        if (char >= 0) onSelect(Selection(index, min(fixed, char), max(fixed, char)))
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** A drop under one end of the selection; dragging it moves that end. */
+@Composable
+private fun SelectionHandle(
+    point: Offset,
+    lineHeight: Float,
+    zoom: Float,
+    anchor: () -> Int,
+    onHold: (Boolean) -> Unit,
+    onDragTo: suspend (Offset, Int) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    // The page is magnified when zoomed in; the handle stays the same size under the finger.
+    val size = 32.dp / zoom.coerceAtLeast(1f)
+    val half = with(LocalDensity.current) { size.toPx() / 2f }
+    val latestPoint by rememberUpdatedState(point)
+    val latestLine by rememberUpdatedState(lineHeight)
+    val latestAnchor by rememberUpdatedState(anchor)
+    val latestDrag by rememberUpdatedState(onDragTo)
+    val latestHold by rememberUpdatedState(onHold)
+    val color = MaterialTheme.colorScheme.primary
+    Canvas(
+        Modifier
+            .offset { IntOffset((point.x - half).roundToInt(), point.y.roundToInt()) }
+            .size(size)
+            .pointerInput(Unit) {
+                var job: Job? = null
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    val fixed = latestAnchor()
+                    // The text the finger means is on the line above the handle, not under the finger.
+                    var target = Offset(latestPoint.x, latestPoint.y - latestLine / 2f)
+                    latestHold(true)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            target += change.positionChange()
+                            change.consume()
+                            if (fixed >= 0) {
+                                val at = target
+                                job?.cancel()
+                                job = scope.launch { latestDrag(at, fixed) }
+                            }
+                        }
+                    } finally {
+                        latestHold(false)
+                    }
+                }
+            },
+    ) {
+        drawCircle(color, radius = this.size.minDimension / 4f, center = Offset(this.size.width / 2f, this.size.minDimension / 4f))
     }
 }

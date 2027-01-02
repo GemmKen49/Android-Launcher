@@ -104,6 +104,8 @@ internal fun VideoStage(
     error: String?,
     minimizable: Boolean,
     rotation: Rotation,
+    autoplay: Boolean,
+    onAutoplay: (Boolean) -> Unit,
     full: Boolean,
     onLeave: () -> Unit,
     onRotation: (Rotation) -> Unit,
@@ -289,6 +291,7 @@ internal fun VideoStage(
                         when (menu) {
                             GearPage.Main -> {
                                 MenuEntry("Playback speed: " + speedText(speed)) { menu = GearPage.Speed }
+                                MenuEntry("Autoplay next: " + if (autoplay) "On" else "Off") { onAutoplay(!autoplay) }
                                 MenuEntry("Rotation: " + rotation.label) { menu = GearPage.Rotate }
                                 if (textTracks.isNotEmpty()) MenuEntry("Subtitles") { menu = GearPage.Subtitles }
                                 if (audioTracks.size > 1) MenuEntry("Audio track") { menu = GearPage.Audio }

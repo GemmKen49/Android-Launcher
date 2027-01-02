@@ -1,5 +1,7 @@
 package com.avesdrop.suite.feature.workspace
 
+import kotlinx.coroutines.CoroutineScope
+import androidx.compose.material3.CircularProgressIndicator
 import android.graphics.Bitmap
 import android.webkit.MimeTypeMap
 import android.widget.Toast
@@ -38,6 +40,22 @@ internal fun writeColorPicture(color: Int, file: File): File {
 internal fun colorClip(picture: File, color: Int): Clip =
     Clip(System.nanoTime(), picture.path, "Color", IMAGE_MAX_MS, 0L, IMAGE_DEFAULT_MS, kind = ClipKind.Image, fill = color)
 
+/** A new project holding several sent files one after another, or null when none can be read. */
+private fun projectFromAll(store: ProjectStore, paths: List<String>): SavedProject? {
+    if (paths.size == 1) return projectFrom(store, paths.first())
+    val clips = paths.filter { File(it).isFile }.mapNotNull { path ->
+        when {
+            isImagePath(path) ->
+                Clip(System.nanoTime(), path, File(path).name, IMAGE_MAX_MS, 0L, IMAGE_DEFAULT_MS, kind = ClipKind.Image)
+            isAudioPath(path) ->
+                readAudio(path)?.let { Clip(System.nanoTime(), it.path, it.title, it.durationMs, 0L, it.durationMs, kind = ClipKind.Audio) }
+            else -> readVideo(path)?.let { Clip(System.nanoTime(), it.path, it.name, it.durationMs, 0L, it.durationMs) }
+        }
+    }
+    if (clips.isEmpty()) return null
+    return store.create(File(paths.first()).nameWithoutExtension, ProjectKind.Media, Project().adding(clips, 0L).encode())
+}
+
 /** A new project made from a file sent by another part of the suite, or null when it can't be read. */
 private fun projectFrom(store: ProjectStore, path: String): SavedProject? {
     if (!File(path).isFile) return null
@@ -60,6 +78,7 @@ internal fun WorkspaceScreen(
     openId: String?,
     onOpen: (String?) -> Unit,
     onBusy: (Boolean) -> Unit,
+    onLeave: (() -> Unit)? = null, // set in a window made for sent files: closing the editor closes the window
 ) {
     if (!hasAccess) {
         AllFilesAccessScreen("Workspace", onRequestAccess)
@@ -85,13 +104,15 @@ internal fun WorkspaceScreen(
         val id = openId
         val fresh = untouched
         untouched = null
-        onOpen(null)
+        if (onLeave == null) onOpen(null)
         if (id != null && fresh?.id == id) {
-            scope.launch {
+            // The window may be on its way out, so this must not end with it.
+            CoroutineScope(Dispatchers.Main).launch {
                 delay(500) // the editor's last save has to land first
                 withContext(Dispatchers.IO) { if (store.load(id)?.data == fresh.data) store.delete(id) }
             }
         }
+        onLeave?.invoke()
     }
 
     fun create(make: () -> SavedProject?) {
@@ -102,11 +123,12 @@ internal fun WorkspaceScreen(
     }
 
     LaunchedEffect(openRequest, busy) {
-        val path = openRequest ?: return@LaunchedEffect
+        val paths = openRequest?.split('\n') ?: return@LaunchedEffect
         if (busy) return@LaunchedEffect
-        val project = withContext(Dispatchers.IO) { projectFrom(store, path) }
+        val project = withContext(Dispatchers.IO) { projectFromAll(store, paths) }
         if (project == null) {
             Toast.makeText(context, "Workspace can't edit this file", Toast.LENGTH_SHORT).show()
+            onLeave?.invoke()
         } else {
             untouched = project
             onOpen(project.id)
@@ -126,7 +148,9 @@ internal fun WorkspaceScreen(
         onDispose { }
     }
 
-    if (openId == null) {
+    if (openId == null && onLeave != null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+    } else if (openId == null) {
         ProjectsScreen(
             store = store,
             onOpen = { onOpen(it) },

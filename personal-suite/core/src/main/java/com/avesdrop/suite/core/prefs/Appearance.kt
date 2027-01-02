@@ -28,6 +28,7 @@ data class Appearance(
     val galleryGap: Int = 2, // dp between photos in the Photos timeline and search results
     val viewerImmersive: Boolean = true, // photo viewer and video player hide the status/navigation bars together with their controls
     val videoAutoRotate: Boolean = true, // a video turns the screen to landscape or portrait to fit itself
+    val videoAutoplay: Boolean = true, // go on to the next video of the queue when one ends
     val seekSeconds: Int = 10, // video player rewind / fast-forward step
     val subtitlesDefaultOn: Boolean = true, // switch on the subtitles that sit next to a video
     val musicStripY: Int = 0, // percent from the top: where the Music player sits on the home screen
