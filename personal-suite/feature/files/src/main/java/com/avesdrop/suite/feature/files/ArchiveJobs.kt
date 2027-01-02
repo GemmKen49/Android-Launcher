@@ -16,6 +16,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 
 /**
  * Archive work (extract, create, add or remove a password, open one entry). It runs on an app-wide scope, so leaving
@@ -23,8 +24,14 @@ import java.io.IOException
  * outside the target folder, and existing files are never overwritten.
  */
 internal object ArchiveJobs {
-    /** [total] 0 = not known. */
-    data class Progress(val title: String, val label: String, val done: Int = 0, val total: Int = 0)
+    /** [total] 0 = not known. With [percent], [done] is a percentage of one file. */
+    data class Progress(
+        val title: String,
+        val label: String,
+        val done: Int = 0,
+        val total: Int = 0,
+        val percent: Boolean = false,
+    )
 
     private const val VIEW_DIR = ARCHIVE_VIEW_DIR
     private const val VIEW_KEEP_MS = 24 * 60 * 60 * 1000L
@@ -143,6 +150,123 @@ internal object ArchiveJobs {
             }
             written += target
             "Saved ${target.name}. The original is kept."
+        }
+    }
+
+    /** Writes "name.ext.aes" beside each file. The originals are kept. */
+    fun encrypt(context: Context, files: List<File>, password: CharArray) {
+        start(context, "Encrypting", files.first().name, "Couldn't encrypt") { ticker, written ->
+            try {
+                files.forEach { file ->
+                    val target = uniqueFile(File(file.parentFile, "${file.name}.aes"))
+                    val report = byteProgress("Encrypting", file, ticker)
+                    writeThrough(target) { out ->
+                        file.inputStream().buffered().use { AesCrypt.encrypt(it, out, password, onBytes = report) }
+                    }
+                    written += target
+                }
+            } finally {
+                password.fill('\u0000')
+            }
+            if (files.size == 1) "Saved ${written.first().name}. The original is kept."
+            else "Encrypted ${files.size} files. The originals are kept."
+        }
+    }
+
+    /** [choice] Automatic reads each file to find out how it was encrypted. The encrypted files are kept. */
+    fun decrypt(context: Context, files: List<File>, password: CharArray, choice: CipherChoice) {
+        start(context, "Decrypting", files.first().name, "Couldn't decrypt") { ticker, written ->
+            try {
+                files.forEach { file ->
+                    progress.value = Progress("Decrypting", file.name)
+                    val found = when (choice) {
+                        CipherChoice.Automatic -> detectEncryption(file, ticker)
+                        CipherChoice.AesCrypt -> Detected.AesCryptFile
+                        CipherChoice.Zip -> Detected.PasswordArchive(ArchiveType.Zip, "ZIP")
+                    }
+                    written += when (found) {
+                        Detected.AesCryptFile -> {
+                            val target = uniqueFile(File(file.parentFile, decryptedName(file)))
+                            val report = byteProgress("Decrypting", file, ticker)
+                            writeThrough(target) { out ->
+                                file.inputStream().buffered().use { AesCrypt.decrypt(it, out, password, report) }
+                            }
+                            target
+                        }
+                        is Detected.PasswordArchive -> unpack(file, found.type, password, ticker)
+                        Detected.Unknown -> throw IOException("${file.name} isn't an encrypted file this app knows")
+                    }
+                }
+            } finally {
+                password.fill('\u0000')
+            }
+            if (files.size == 1) "Saved ${written.first().name}" else "Decrypted ${files.size} files"
+        }
+    }
+
+    private fun byteProgress(title: String, file: File, ticker: Ticker): (Long) -> Unit {
+        val length = file.length().coerceAtLeast(1)
+        var shown = -1
+        return { bytes ->
+            ticker.tick()
+            val percent = (bytes * 100 / length).toInt().coerceIn(0, 100)
+            if (percent > shown) {
+                shown = percent
+                progress.value = Progress(title, file.name, percent, 100, percent = true)
+            }
+        }
+    }
+
+    /** Fills a ".part" file first, so a wrong password, a damaged file or Cancel leaves nothing behind. */
+    private fun writeThrough(target: File, fill: (OutputStream) -> Unit) {
+        val part = File.createTempFile(".archive", ".part", target.parentFile)
+        try {
+            part.outputStream().buffered().use(fill)
+            if (!part.renameTo(target)) throw IOException("Couldn't save ${target.name}")
+        } finally {
+            part.delete()
+        }
+    }
+
+    /**
+     * A password archive holding one file gives that file back; anything more goes into a folder of the archive's
+     * name. Everything is unpacked out of sight and moved into place only when all of it came out.
+     */
+    private fun unpack(archive: File, type: ArchiveType, password: CharArray, ticker: Ticker): File {
+        val parent = archive.parentFile ?: throw IOException("no folder to save into")
+        val entries = ArchiveEngine.list(archive, password, ticker, type).entries
+        val single = entries.singleOrNull()?.takeIf { !it.isDirectory && '/' !in it.name && it.name != ".." && it.name != "." }
+        val staging = File(parent, ".archive-${System.nanoTime()}.part")
+        if (!staging.mkdir()) throw IOException("can't write to this folder")
+        try {
+            val base = staging.canonicalPath + File.separator
+            var done = 0
+            ArchiveEngine.forEach(archive, password, ticker, type = type) { entry, write ->
+                progress.value = Progress("Decrypting", entry.name, done++, entries.size)
+                val out = File(staging, entry.name)
+                if (!(out.canonicalPath + if (entry.isDirectory) File.separator else "").startsWith(base)) {
+                    throw IOException("the archive has an unsafe file name")
+                }
+                if (entry.isDirectory) {
+                    out.mkdirs()
+                } else {
+                    out.parentFile?.mkdirs()
+                    val file = uniqueFile(out)
+                    file.outputStream().use(write)
+                    if (entry.modified > 0) file.setLastModified(entry.modified)
+                }
+            }
+            val target = if (single != null) {
+                uniqueFile(File(parent, single.name))
+            } else {
+                val name = ArchiveType.baseName(archive.name)
+                uniqueArchive(parent, if (name == archive.name) "$name (decrypted)" else name, "")
+            }
+            val source = if (single != null) File(staging, single.name) else staging
+            if (!source.renameTo(target)) throw IOException("Couldn't save ${target.name}")
+            return target
+        } finally {
+            staging.deleteRecursively()
         }
     }
 

@@ -33,4 +33,6 @@ kotlin {
 dependencies {
     implementation(project(":core"))
     implementation(libs.pdfiumandroid)
+    // Only for saving unlocked and password-protected copies; viewing stays with PDFium.
+    implementation(libs.pdfbox.android)
 }

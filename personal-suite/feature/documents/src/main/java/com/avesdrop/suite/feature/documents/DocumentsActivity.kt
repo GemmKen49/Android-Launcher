@@ -100,4 +100,10 @@ class DocumentViewerActivity : ComponentActivity() {
         super.onResume()
         hasAccess = canManageAllFiles()
     }
+
+    // Passwords typed in this window are dropped with it.
+    override fun onDestroy() {
+        if (isFinishing) PdfPasswords.forget()
+        super.onDestroy()
+    }
 }

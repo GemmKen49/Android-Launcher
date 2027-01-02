@@ -1,5 +1,9 @@
 package com.avesdrop.suite.feature.documents
 
+import com.avesdrop.suite.core.R as CoreR
+import androidx.compose.foundation.shape.CircleShape
+import com.avesdrop.suite.core.design.IconAction
+import kotlinx.coroutines.CancellationException
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -131,14 +135,30 @@ private fun Modifier.viewportGestures(
  */
 @OptIn(FlowPreview::class)
 @Composable
-internal fun PdfViewer(file: File, startPage: Int, onPageChanged: (Int) -> Unit, modifier: Modifier = Modifier) {
+internal fun PdfViewer(
+    file: File,
+    startPage: Int,
+    onPageChanged: (Int) -> Unit,
+    fullScreen: Boolean,
+    onFullScreen: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var failed by remember(file.path) { mutableStateOf(false) }
-    val engine by produceState<PdfEngine?>(null, file.path) {
-        val opened = PdfEngine.open(context, file)
-        if (opened == null) failed = true
-        value = opened
+    var locked by remember(file.path) { mutableStateOf<PdfOpening.Locked?>(null) }
+    var password by remember(file.path) { mutableStateOf(PdfPasswords[file.path]) }
+    var attempt by remember(file.path) { mutableIntStateOf(0) } // the same wrong password typed again still retries
+    val engine by produceState<PdfEngine?>(null, file.path, attempt) {
+        when (val opened = PdfEngine.open(context, file, password)) {
+            is PdfOpening.Ready -> {
+                password?.let { PdfPasswords[file.path] = it }
+                locked = null
+                value = opened.engine
+            }
+            is PdfOpening.Locked -> locked = opened
+            PdfOpening.Failed -> failed = true
+        }
     }
     DisposableEffect(engine) {
         val current = engine
@@ -148,9 +168,16 @@ internal fun PdfViewer(file: File, startPage: Int, onPageChanged: (Int) -> Unit,
     val pdf = engine
     if (pdf == null) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (failed) {
+            val asking = locked
+            if (asking != null) {
+                LockedPdf(wrong = asking.wrong, onSubmit = {
+                    password = it
+                    locked = null
+                    attempt++
+                })
+            } else if (failed) {
                 Text(
-                    text = if (file.exists()) "Can't open this PDF (damaged or password-protected)" else "File not found",
+                    text = if (file.exists()) "Can't open this PDF (it may be damaged)" else "File not found",
                     modifier = Modifier.padding(24.dp),
                 )
             } else {
@@ -178,6 +205,8 @@ internal fun PdfViewer(file: File, startPage: Int, onPageChanged: (Int) -> Unit,
     var searchProgress by remember { mutableIntStateOf(0) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var askPage by remember { mutableStateOf(false) }
+    var askCopy by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
 
     // The page at the top of what is visible. When zoomed, that can be further down than the list's first item.
     val currentPage by remember {
@@ -264,6 +293,7 @@ internal fun PdfViewer(file: File, startPage: Int, onPageChanged: (Int) -> Unit,
         scope.launch { listState.animateScrollToItem(hits[hitIndex].page) }
     }
 
+    BackHandler(enabled = fullScreen) { onFullScreen(false) }
     BackHandler(enabled = selection != null) { selection = null }
     // The selected words, once read; the menu waits until the finger is lifted.
     val picked by produceState<Pair<Selection, String>?>(null, selection) {
@@ -300,8 +330,8 @@ internal fun PdfViewer(file: File, startPage: Int, onPageChanged: (Int) -> Unit,
     }
 
     Column(modifier.fillMaxSize()) {
-        // Toolbar: search, or the plain page bar.
-        Surface(tonalElevation = 2.dp) {
+        // Toolbar: search, or the plain page bar. Full screen keeps only the search one.
+        if (!fullScreen || searching) Surface(tonalElevation = 2.dp) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -339,6 +369,15 @@ internal fun PdfViewer(file: File, startPage: Int, onPageChanged: (Int) -> Unit,
                         Spacer(Modifier.weight(1f))
                         if (zoom > 1.01f) TextButton(onClick = { zoomAboutCentre(1f) }) { Text("Fit width") }
                         TextButton(onClick = { searching = true }) { Text("Search") }
+                        if (saving) {
+                            CircularProgressIndicator(Modifier.padding(horizontal = 12.dp).size(24.dp))
+                        } else {
+                            IconAction(
+                                if (password != null) CoreR.drawable.ic_s_lock_open else CoreR.drawable.ic_s_lock,
+                                if (password != null) "Save an unlocked copy" else "Protect with a password",
+                            ) { askCopy = true }
+                        }
+                        IconAction(CoreR.drawable.ic_s_fullscreen, "Full screen") { onFullScreen(true) }
                     }
                 }
             }
@@ -395,7 +434,47 @@ internal fun PdfViewer(file: File, startPage: Int, onPageChanged: (Int) -> Unit,
                     )
                 }
             }
+            if (fullScreen) {
+                Surface(
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    IconAction(CoreR.drawable.ic_s_fullscreen_exit, "Leave full screen") { onFullScreen(false) }
+                }
+            }
         }
+    }
+
+    if (askCopy) {
+        PdfCopyDialog(
+            locked = password != null,
+            onSave = { newPassword ->
+                askCopy = false
+                saving = true
+                val current = password.orEmpty()
+                scope.launch {
+                    val message = try {
+                        val saved = if (newPassword == null) {
+                            PdfSecurity.unlockedCopy(context, file, current)
+                        } else {
+                            PdfSecurity.protectedCopy(context, file, current, newPassword)
+                        }
+                        "Saved ${saved.name}. The original is kept."
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        "Couldn't save the copy: ${e.message}"
+                    } catch (e: OutOfMemoryError) {
+                        "Not enough memory for this document"
+                    }
+                    saving = false
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+            },
+            onDismiss = { askCopy = false },
+        )
     }
 
     if (askPage) {

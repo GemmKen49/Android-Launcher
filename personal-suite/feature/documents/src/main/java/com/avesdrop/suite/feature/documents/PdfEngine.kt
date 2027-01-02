@@ -1,5 +1,6 @@
 package com.avesdrop.suite.feature.documents
 
+import android.graphics.pdf.PdfRenderer
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
@@ -20,6 +21,13 @@ import java.util.concurrent.Executors
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.min
+
+/** How opening a PDF went. */
+internal sealed interface PdfOpening {
+    data class Ready(val engine: PdfEngine) : PdfOpening
+    data class Locked(val wrong: Boolean) : PdfOpening
+    data object Failed : PdfOpening
+}
 
 /** A match of the search text: [length] characters from character index [start] on [page]. */
 internal data class Hit(val page: Int, val start: Int, val length: Int)
@@ -194,17 +202,17 @@ internal class PdfEngine private constructor(
     }
 
     companion object {
-        /** Opens [file], or returns null if it is missing, damaged or password-protected. */
-        suspend fun open(context: Context, file: File): PdfEngine? = withContext(Dispatchers.IO) {
+        /** Opens [file], with [password] when it needs one. */
+        suspend fun open(context: Context, file: File, password: String? = null): PdfOpening = withContext(Dispatchers.IO) {
             var descriptor: ParcelFileDescriptor? = null
             try {
                 descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                val document = PdfiumCore(context.applicationContext).newDocument(descriptor)
+                val document = PdfiumCore(context.applicationContext).newDocument(descriptor, password)
                 val count = document.getPageCount()
                 if (count <= 0) {
                     document.close()
                     descriptor.close()
-                    return@withContext null
+                    return@withContext PdfOpening.Failed
                 }
                 var fallback = PageSize(612f, 792f)
                 val sizes = (0 until count).map { i ->
@@ -213,14 +221,24 @@ internal class PdfEngine private constructor(
                             .takeIf { it.width > 0 && it.height > 0 }
                     }?.also { fallback = it } ?: fallback
                 }
-                PdfEngine(document, descriptor, sizes, "${file.path}:${file.lastModified()}")
+                PdfOpening.Ready(PdfEngine(document, descriptor, sizes, "${file.path}:${file.lastModified()}"))
             } catch (e: CancellationException) {
                 runCatching { descriptor?.close() }
                 throw e
             } catch (e: Exception) {
                 runCatching { descriptor?.close() }
-                null
+                if (needsPassword(file)) PdfOpening.Locked(wrong = password != null) else PdfOpening.Failed
             }
+        }
+
+        /** Android's own reader throws SecurityException for a document that is locked, and only then. */
+        private fun needsPassword(file: File): Boolean = try {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { PdfRenderer(it).close() }
+            false
+        } catch (e: SecurityException) {
+            true
+        } catch (e: Exception) {
+            false
         }
     }
 }

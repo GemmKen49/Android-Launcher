@@ -124,7 +124,7 @@ internal fun ArchiveScreen(file: File, onClose: () -> Unit) {
     suspend fun load(key: CharArray?) {
         loading = true
         try {
-            val read = withContext(Dispatchers.IO) { ArchiveEngine.list(file, key) { ensureActive() } }
+            val read = withContext(Dispatchers.IO) { ArchiveEngine.list(file, key, ticker = { ensureActive() }) }
             listing = read
             password = key
             askPassword = read.encrypted && key == null

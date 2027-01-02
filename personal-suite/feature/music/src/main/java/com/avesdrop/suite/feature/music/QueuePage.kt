@@ -1,5 +1,7 @@
 package com.avesdrop.suite.feature.music
 
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.avesdrop.suite.core.tabs.ScrollToSelected
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,8 +38,11 @@ internal fun QueuePage(
     val board by QueueManager.board.collectAsState()
 
     Column(modifier.fillMaxSize()) {
+        val queueTabs = rememberLazyListState()
+        ScrollToSelected(queueTabs, board.queues.indexOfFirst { it.id == board.active.id }, board.queues.size)
         Row(verticalAlignment = Alignment.CenterVertically) {
             LazyRow(
+                state = queueTabs,
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(start = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

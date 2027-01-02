@@ -1,5 +1,7 @@
 package com.avesdrop.suite.feature.documents
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.avesdrop.suite.core.design.SystemBarsHidden
 import com.avesdrop.suite.core.storage.RecentOpened
 import android.content.Context
 import android.provider.MediaStore
@@ -83,14 +85,22 @@ private fun DocumentsShell(onAllTabsClosed: () -> Unit, openRequest: String?, on
         onOpenRequestHandled()
     }
 
+    var fullScreen by rememberSaveable { mutableStateOf(false) }
+    SystemBarsHidden(fullScreen)
+    // Nothing to fill the screen with on an empty tab, so the tabs come back.
+    val activePath = controller?.session?.tabs?.firstOrNull { it.id == controller.activeId }?.let { DocTab.parse(it.data).path }
+    LaunchedEffect(controller, activePath) { if (controller != null && activePath == null) fullScreen = false }
+
     // The Surface gives every Text the theme's text colour (without it they draw black on the dark window).
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             if (controller == null) {
                 Spacer(Modifier.weight(1f))
             } else {
-                TabStrip(controller = controller, title = { tabTitle(it) }, modifier = Modifier.fillMaxWidth())
-                TabbedContent(controller, Modifier.weight(1f)) { tab, _ -> DocumentPane(tab, controller) }
+                if (!fullScreen) TabStrip(controller = controller, title = { tabTitle(it) }, modifier = Modifier.fillMaxWidth())
+                TabbedContent(controller, Modifier.weight(1f)) { tab, _ ->
+                    DocumentPane(tab, controller, fullScreen, onFullScreen = { fullScreen = it })
+                }
             }
         }
     }
@@ -100,7 +110,7 @@ private fun tabTitle(tab: Tab): String =
     DocTab.parse(tab.data).path?.let { File(it).name } ?: "New tab"
 
 @Composable
-private fun DocumentPane(tab: Tab, controller: TabsController) {
+private fun DocumentPane(tab: Tab, controller: TabsController, fullScreen: Boolean, onFullScreen: (Boolean) -> Unit) {
     val path = DocTab.parse(tab.data).path
     if (path == null) {
         val context = LocalContext.current
@@ -116,6 +126,8 @@ private fun DocumentPane(tab: Tab, controller: TabsController) {
                 file = File(path),
                 startPage = startPage,
                 onPageChanged = { page -> controller.update(tab.id, DocTab(path, page).encode()) },
+                fullScreen = fullScreen,
+                onFullScreen = onFullScreen,
             )
         }
     }

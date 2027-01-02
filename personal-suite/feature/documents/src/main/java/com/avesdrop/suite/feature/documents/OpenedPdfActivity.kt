@@ -1,5 +1,7 @@
 package com.avesdrop.suite.feature.documents
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.avesdrop.suite.core.design.SystemBarsHidden
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,12 +17,20 @@ import com.avesdrop.suite.core.R as CoreR
 /** PDFs sent from another app: just the reader, in a temporary window. */
 class OpenedPdfActivity : OpenedActivity() {
 
+    // Passwords typed in this window are dropped with it.
+    override fun onDestroy() {
+        if (isFinishing) PdfPasswords.forget()
+        super.onDestroy()
+    }
+
     @Composable
     override fun Content(files: List<File>, temporary: Boolean, close: () -> Unit) {
         var index by remember { mutableIntStateOf(0) }
         val file = files[index]
+        var fullScreen by rememberSaveable { mutableStateOf(false) }
+        SystemBarsHidden(fullScreen)
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!fullScreen) Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconAction(CoreR.drawable.ic_s_close, "Close", onClick = close)
                 Text(
                     file.name,
@@ -36,7 +46,14 @@ class OpenedPdfActivity : OpenedActivity() {
                 }
             }
             key(file.path) {
-                PdfViewer(file = file, startPage = 0, onPageChanged = {}, modifier = Modifier.weight(1f))
+                PdfViewer(
+                    file = file,
+                    startPage = 0,
+                    onPageChanged = {},
+                    fullScreen = fullScreen,
+                    onFullScreen = { fullScreen = it },
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }

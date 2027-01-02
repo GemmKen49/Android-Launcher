@@ -1,5 +1,8 @@
 package com.avesdrop.suite.core.tabs
 
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -47,11 +50,15 @@ fun TabStrip(
     title: (Tab) -> String,
     modifier: Modifier = Modifier,
 ) {
+    // The strip follows the open tab: a new one, a switch from elsewhere, or a restored session.
+    val tabsState = rememberLazyListState()
+    ScrollToSelected(tabsState, controller.session.tabs.indexOfFirst { it.id == controller.activeId }, controller.session.tabs.size)
     val session = controller.session
     var newMenuOpen by remember { mutableStateOf(false) }
 
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         LazyRow(
+            state = tabsState,
             modifier = Modifier.weight(1f, fill = false),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -102,6 +109,19 @@ fun TabStrip(
             confirmButton = {},
             dismissButton = { TextButton(onClick = { controller.cancelSplit() }) { Text("Cancel") } },
         )
+    }
+}
+
+/** Brings item [index] of a row of tabs fully into view when it, or the number of tabs, changes. */
+@Composable
+fun ScrollToSelected(state: LazyListState, index: Int, count: Int) {
+    LaunchedEffect(index, count) {
+        if (index < 0) return@LaunchedEffect
+        val layout = state.layoutInfo
+        val item = layout.visibleItemsInfo.firstOrNull { it.index == index }
+        val hidden = item == null || item.offset < layout.viewportStartOffset ||
+            item.offset + item.size > layout.viewportEndOffset
+        if (hidden) state.animateScrollToItem(index)
     }
 }
 

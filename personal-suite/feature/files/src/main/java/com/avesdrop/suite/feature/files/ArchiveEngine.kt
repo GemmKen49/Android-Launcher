@@ -112,19 +112,19 @@ internal object ArchiveEngine {
     // ---------------- reading ----------------
 
     /** With a [password] the password is also checked, so a wrong one fails here and not halfway through a job. */
-    fun list(file: File, password: CharArray? = null, ticker: Ticker = Ticker {}): ArcListing {
+    fun list(file: File, password: CharArray? = null, ticker: Ticker = Ticker {}, type: ArchiveType? = null): ArcListing {
         val entries = mutableListOf<ArcEntry>()
-        forEach(file, password, ticker, listOnly = true) { entry, _ -> entries += entry }
+        forEach(file, password, ticker, listOnly = true, type = type) { entry, _ -> entries += entry }
         val encrypted = entries.any { it.encrypted }
-        if (encrypted && password != null) checkPassword(file, password, entries, ticker)
+        if (encrypted && password != null) checkPassword(file, password, entries, ticker, type)
         return ArcListing(entries, encrypted)
     }
 
     /** Reads the smallest encrypted file to the end, which fails on a wrong password. */
-    private fun checkPassword(file: File, password: CharArray, entries: List<ArcEntry>, ticker: Ticker) {
+    private fun checkPassword(file: File, password: CharArray, entries: List<ArcEntry>, ticker: Ticker, type: ArchiveType?) {
         val sample = entries.filter { it.encrypted && !it.isDirectory }.minByOrNull { it.size } ?: return
         var done = false
-        forEach(file, password, ticker) { entry, write ->
+        forEach(file, password, ticker, type = type) { entry, write ->
             if (!done && entry.name == sample.name) {
                 done = true
                 write(object : OutputStream() {
@@ -136,8 +136,16 @@ internal object ArchiveEngine {
     }
 
     /** Goes through the whole archive once, in its own order (which solid archives need). */
-    fun forEach(file: File, password: CharArray?, ticker: Ticker, listOnly: Boolean = false, visitor: EntryVisitor) {
-        when (ArchiveType.of(file.name) ?: throw IOException("Not an archive")) {
+    /** [type] is for a file whose name doesn't say what it is; normally the name decides. */
+    fun forEach(
+        file: File,
+        password: CharArray?,
+        ticker: Ticker,
+        listOnly: Boolean = false,
+        type: ArchiveType? = null,
+        visitor: EntryVisitor,
+    ) {
+        when (type ?: ArchiveType.of(file.name) ?: throw IOException("Not an archive")) {
             ArchiveType.Zip -> zip(file, password, ticker, visitor)
             ArchiveType.SevenZ -> sevenZ(file, password, ticker, visitor)
             ArchiveType.Rar -> rar(file, password, ticker, listOnly, visitor)

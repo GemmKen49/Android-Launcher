@@ -57,6 +57,8 @@ private sealed interface PaneDialog {
     data class Compare(val files: List<File>) : PaneDialog
     data class Archive(val files: List<File>) : PaneDialog
     data class Encrypt(val file: File) : PaneDialog
+    data class EncryptFiles(val files: List<File>) : PaneDialog
+    data class DecryptFiles(val files: List<File>) : PaneDialog
 }
 
 private class LastTap {
@@ -396,6 +398,24 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
                                 },
                             )
                         }
+                        if (selectedFiles.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("Encrypt") },
+                                onClick = {
+                                    moreOpen = false
+                                    dialog = PaneDialog.EncryptFiles(selectedFiles)
+                                },
+                            )
+                        }
+                        if (selectedFiles.isNotEmpty() && selectedFiles.all { it.isFile }) {
+                            DropdownMenuItem(
+                                text = { Text("Decrypt") },
+                                onClick = {
+                                    moreOpen = false
+                                    dialog = PaneDialog.DecryptFiles(selectedFiles)
+                                },
+                            )
+                        }
                         if (selectedFiles.size == 2 && selectedFiles.all { it.isFile }) {
                             DropdownMenuItem(
                                 text = { Text("Compare properties") },
@@ -467,6 +487,23 @@ internal fun FilesPane(tab: Tab, roots: List<StorageRoot>, controller: TabsContr
         is PaneDialog.Archive -> CreateArchiveDialog(
             sources = d.files,
             folder = current,
+            onDone = {
+                selection = emptySet()
+                dialog = null
+            },
+            onDismiss = { dialog = null },
+        )
+        is PaneDialog.EncryptFiles -> EncryptFilesDialog(
+            sources = d.files,
+            folder = current,
+            onDone = {
+                selection = emptySet()
+                dialog = null
+            },
+            onDismiss = { dialog = null },
+        )
+        is PaneDialog.DecryptFiles -> DecryptFilesDialog(
+            files = d.files,
             onDone = {
                 selection = emptySet()
                 dialog = null
